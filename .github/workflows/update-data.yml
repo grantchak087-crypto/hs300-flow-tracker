@@ -1,4 +1,4 @@
-name: Update ETF Flow Data (HS300 / KC50 / CYB / A500)
+name: Update ETF Flow & Water Level Data (7 Broad-Based Indices)
 
 on:
   schedule:

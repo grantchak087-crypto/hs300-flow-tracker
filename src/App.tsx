@@ -1,27 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Moon, Sun } from 'lucide-react';
 import type {
+  AppViewTab,
   BasketId,
-  BasketOption,
   FlowDataset,
   PeriodKey,
   ThemeMode,
   VisibleRangeSummary,
+  WaterLevelTarget,
 } from './types/flow';
 import { aggregateRecords } from './utils/aggregation';
+import { ALL_BASKET_OPTIONS, WATER_LEVEL_TARGETS } from './utils/waterLevel';
 import { KpiHeader } from './components/KpiHeader';
 import { LinkedFlowChart } from './components/LinkedFlowChart';
 import { EtfBreakdownList } from './components/EtfBreakdownList';
+import { WaterLevelView } from './components/WaterLevelView';
 
 const THEME_STORAGE_KEY = 'hs300_flow_theme';
 const BASKET_STORAGE_KEY = 'hs300_flow_active_basket';
-
-const BASKET_OPTIONS: BasketOption[] = [
-  { id: 'hs300', label: '沪深300', indexCode: '000300', dataFile: './data/hs300_flow.json' },
-  { id: 'kc50', label: '科创50', indexCode: '000688', dataFile: './data/kc50_flow.json' },
-  { id: 'cyb', label: '创业板', indexCode: '399006', dataFile: './data/cyb_flow.json' },
-  { id: 'a500', label: '中证A500', indexCode: '000510', dataFile: './data/a500_flow.json' },
-];
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -36,7 +32,7 @@ function getInitialTheme(): ThemeMode {
 function getInitialBasket(): BasketId {
   try {
     const saved = localStorage.getItem(BASKET_STORAGE_KEY) as BasketId | null;
-    if (saved && BASKET_OPTIONS.some((b) => b.id === saved)) return saved;
+    if (saved && ALL_BASKET_OPTIONS.some((b) => b.id === saved)) return saved;
   } catch {
     // ignore
   }
@@ -45,7 +41,10 @@ function getInitialBasket(): BasketId {
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [activeTab, setActiveTab] = useState<AppViewTab>('flow');
   const [activeBasketId, setActiveBasketId] = useState<BasketId>(getInitialBasket);
+  const [wlTarget, setWlTarget] = useState<WaterLevelTarget>(WATER_LEVEL_TARGETS[0]);
+
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const cacheRef = useRef<Partial<Record<BasketId, FlowDataset>>>({});
@@ -59,9 +58,14 @@ export const App: React.FC = () => {
   const [isPinned, setIsPinned] = useState<boolean>(false);
   const [visibleRange, setVisibleRange] = useState<VisibleRangeSummary | null>(null);
 
+  // 当前需要加载数据的篮子 ID（资金流向页跟随左上角切换，水位页跟随胶囊选中标的所属篮子）
+  const requiredBasketId: BasketId =
+    activeTab === 'water-level' ? wlTarget.basketId : activeBasketId;
+
   const activeBasket = useMemo(
-    () => BASKET_OPTIONS.find((b) => b.id === activeBasketId) ?? BASKET_OPTIONS[0],
-    [activeBasketId]
+    () =>
+      ALL_BASKET_OPTIONS.find((b) => b.id === requiredBasketId) ?? ALL_BASKET_OPTIONS[0],
+    [requiredBasketId]
   );
 
   // 点击外部或按 ESC 关闭左上角切换下拉菜单
@@ -104,11 +108,17 @@ export const App: React.FC = () => {
     } catch {
       // ignore
     }
-    document.title = `${activeBasket.label}国家队资金流向 · 每日追踪终端`;
+  }, [activeBasketId]);
+
+  useEffect(() => {
+    document.title =
+      activeTab === 'water-level'
+        ? `${wlTarget.label}筹码水位 · 国家队ETF监控终端`
+        : `${activeBasket.label}国家队资金流向 · 每日追踪终端`;
 
     let cancelled = false;
     async function loadData() {
-      const cached = cacheRef.current[activeBasketId];
+      const cached = cacheRef.current[requiredBasketId];
       if (cached) {
         setDataset(cached);
         setLoading(false);
@@ -127,7 +137,7 @@ export const App: React.FC = () => {
         if (!json.records || !Array.isArray(json.records) || json.records.length === 0) {
           throw new Error('数据文件格式异常或暂无交易日记录');
         }
-        cacheRef.current[activeBasketId] = json;
+        cacheRef.current[requiredBasketId] = json;
         if (!cancelled) {
           setDataset(json);
         }
@@ -145,14 +155,13 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeBasketId, activeBasket]);
+  }, [requiredBasketId, activeBasket, activeTab, wlTarget.label]);
 
   const bars = useMemo(() => {
     if (!dataset) return [];
     return aggregateRecords(dataset.records, period);
   }, [dataset, period]);
 
-  // 切换周期或指数时，默认选中最新一根 K 线
   useEffect(() => {
     if (bars.length > 0) {
       setSelectedIndex(bars.length - 1);
@@ -162,7 +171,20 @@ export const App: React.FC = () => {
 
   const handleSelectBasket = (id: BasketId) => {
     setActiveBasketId(id);
+    const matchingTarget = WATER_LEVEL_TARGETS.find(
+      (t) => t.kind === 'basket' && t.basketId === id
+    );
+    if (matchingTarget) {
+      setWlTarget(matchingTarget);
+    }
     setMenuOpen(false);
+  };
+
+  const handleSelectWaterLevelTarget = (target: WaterLevelTarget) => {
+    setWlTarget(target);
+    if (target.kind === 'basket') {
+      setActiveBasketId(target.basketId);
+    }
   };
 
   const handleSelectIndex = (idx: number, pinned = false) => {
@@ -219,8 +241,8 @@ export const App: React.FC = () => {
                   aria-label="切换追踪指数"
                   id="basket-dropdown-menu"
                 >
-                  {BASKET_OPTIONS.map((opt) => {
-                    const isActive = opt.id === activeBasketId;
+                  {ALL_BASKET_OPTIONS.map((opt) => {
+                    const isActive = opt.id === requiredBasketId;
                     return (
                       <button
                         key={opt.id}
@@ -243,7 +265,9 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            <h1 className="brand-title">资金流向</h1>
+            <h1 className="brand-title">
+              {activeTab === 'water-level' ? '国家队筹码水位' : '国家队资金流向'}
+            </h1>
             {dataset?.meta.is_sample_data && (
               <span
                 className="sample-badge"
@@ -275,55 +299,92 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {loading && (
-        <div className="panel-card status-box" role="status">
-          <div className="spinner" />
-          <span>正在加载{activeBasket.label}核心ETF资金流向数据...</span>
-        </div>
-      )}
+      {/* 顶部功能视图 Tab 栏：每日资金流向 / 国家队筹码水位 */}
+      <nav className="main-view-tabs" role="tablist" aria-label="功能视图切换">
+        <button
+          id="tab-view-flow"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'flow'}
+          className={`main-view-tab ${activeTab === 'flow' ? 'main-view-tab--active' : ''}`}
+          onClick={() => setActiveTab('flow')}
+        >
+          每日资金流向
+        </button>
+        <button
+          id="tab-view-water-level"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'water-level'}
+          className={`main-view-tab ${activeTab === 'water-level' ? 'main-view-tab--active' : ''}`}
+          onClick={() => setActiveTab('water-level')}
+        >
+          国家队筹码水位
+        </button>
+      </nav>
 
-      {!loading && error && (
-        <div className="panel-card status-box" role="alert">
-          <strong className="text-up">数据加载失败</strong>
-          <span>{error}</span>
-        </div>
-      )}
-
-      {!loading && !error && dataset && (
+      {activeTab === 'water-level' ? (
+        <WaterLevelView
+          theme={theme}
+          target={wlTarget}
+          dataset={dataset}
+          loading={loading}
+          error={error}
+          onSelectTarget={handleSelectWaterLevelTarget}
+        />
+      ) : (
         <>
-          <KpiHeader
-            records={dataset.records}
-            visibleRange={visibleRange}
-            indexName={dataset.meta.index_name}
-          />
+          {loading && (
+            <div className="panel-card status-box" role="status">
+              <div className="spinner" />
+              <span>正在加载{activeBasket.label}核心ETF资金流向数据...</span>
+            </div>
+          )}
 
-          <LinkedFlowChart
-            bars={bars}
-            indexName={dataset.meta.index_name}
-            period={period}
-            theme={theme}
-            selectedIndex={selectedIndex}
-            isPinned={isPinned}
-            onPeriodChange={setPeriod}
-            onSelectIndex={handleSelectIndex}
-            onResetPin={handleResetPin}
-            onVisibleRangeChange={setVisibleRange}
-          />
+          {!loading && error && (
+            <div className="panel-card status-box" role="alert">
+              <strong className="text-up">数据加载失败</strong>
+              <span>{error}</span>
+            </div>
+          )}
 
-          <EtfBreakdownList bar={activeBar} period={period} />
+          {!loading && !error && dataset && (
+            <>
+              <KpiHeader
+                records={dataset.records}
+                visibleRange={visibleRange}
+                indexName={dataset.meta.index_name}
+              />
 
-          <footer className="panel-card methodology-card">
-            <div className="methodology-title">口径与异常保护说明</div>
-            <p>
-              · 计算公式：单只 ETF 每日净流入（亿元）=（当日总份额 − 上一交易日总份额，万份）× 当日收盘价 / 10000；当前篮子（{activeBasket.label}）为 {etfCodesText} 之和。
-            </p>
-            <p>
-              · 异常保护：若单日份额变动超过 ±40% 且价格出现反向折算（基金拆分/合并），系统自动标记并按总规模变动平滑处理，避免假天量柱失真。
-            </p>
-            <p>
-              · 更新机制：GitHub Actions 每个交易日北京时间 21:00 与次日 08:30 自动抓取交易所盘后份额，同步更新沪深300、科创50、创业板、中证A500 四大指数静态 JSON。
-            </p>
-          </footer>
+              <LinkedFlowChart
+                bars={bars}
+                indexName={dataset.meta.index_name}
+                period={period}
+                theme={theme}
+                selectedIndex={selectedIndex}
+                isPinned={isPinned}
+                onPeriodChange={setPeriod}
+                onSelectIndex={handleSelectIndex}
+                onResetPin={handleResetPin}
+                onVisibleRangeChange={setVisibleRange}
+              />
+
+              <EtfBreakdownList bar={activeBar} period={period} />
+
+              <footer className="panel-card methodology-card">
+                <div className="methodology-title">口径与异常保护说明</div>
+                <p>
+                  · 计算公式：单只 ETF 每日净流入（亿元）=（当日总份额 − 上一交易日总份额，万份）× 当日收盘价 / 10000；当前篮子（{activeBasket.label}）为 {etfCodesText} 之和。
+                </p>
+                <p>
+                  · 异常保护：若单日份额变动超过 ±40% 且价格出现反向折算（基金拆分/合并），系统自动标记并按总规模变动平滑处理，避免假天量柱失真。
+                </p>
+                <p>
+                  · 更新机制：GitHub Actions 每个交易日北京时间 21:00 与次日 08:30 自动抓取交易所盘后份额，同步更新 7 大宽基指数静态 JSON。
+                </p>
+              </footer>
+            </>
+          )}
         </>
       )}
     </main>

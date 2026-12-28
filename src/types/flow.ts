@@ -1,10 +1,23 @@
-export type BasketId = 'hs300' | 'kc50' | 'cyb' | 'a500';
+export type BasketId = 'hs300' | 'sz50' | 'zz500' | 'zz1000' | 'a500' | 'kc50' | 'cyb';
+
+export type AppViewTab = 'flow' | 'water-level';
+
+export type WaterLevelMode = 'absolute' | 'incremental';
 
 export interface BasketOption {
   id: BasketId;
   label: string;
   indexCode: string;
   dataFile: string;
+}
+
+export interface WaterLevelTarget {
+  key: string;
+  kind: 'basket' | 'single_etf';
+  basketId: BasketId;
+  etfCode?: string;
+  label: string;
+  shortLabel: string;
 }
 
 export type PeriodKey = 'day' | 'week' | 'month' | 'quarter' | 'year';
@@ -23,9 +36,10 @@ export interface EtfDailyRecord {
   name: string;
   short_name?: string;
   close: number;
-  shares: number;        // 总份额（万份）
-  share_change: number;  // 份额变动（万份）
-  net_flow: number;      // 估算净流入（亿元）
+  shares: number;                // 总份额（万份）
+  share_change: number;          // 份额变动（万份）
+  net_flow: number;              // 估算净流入（亿元）
+  standardized_shares?: number;  // 标准化复权份额（亿份）
   anomaly: boolean;
   anomaly_reason: string | null;
 }
@@ -47,6 +61,31 @@ export interface DailyFlowRecord {
   etfs: EtfDailyRecord[];
 }
 
+export interface WaterLevelPoint {
+  date: string;
+  standardized_shares: number;     // 亿份
+  water_level: number;             // 绝对水位 %
+  incremental_water_level: number; // 去底仓增量水位 %
+}
+
+export interface WaterLevelSummary {
+  basket_id: string;
+  label: string;
+  member_count: number;
+  trading_days: number;
+  current_shares: number;
+  current_date: string;
+  max_shares: number;
+  max_date: string;
+  current_water_level: number;
+  base_date_config: string;
+  actual_base_date: string;
+  base_shares: number;
+  current_incremental_water_level: number;
+  is_single_etf?: boolean;
+  etf_code?: string;
+}
+
 export interface FlowDatasetMeta {
   basket_id: string;
   basket_name: string;
@@ -61,12 +100,14 @@ export interface FlowDatasetMeta {
 
 export interface FlowDataset {
   meta: FlowDatasetMeta;
+  summary?: WaterLevelSummary;
+  water_level_series?: WaterLevelPoint[];
   records: DailyFlowRecord[];
 }
 
 export interface AggregatedBar {
-  key: string;           // 周期标识，用于 X 轴显示
-  label: string;         // 展示标签（如 2026-12-25 / 2026-W52 / 2026-12 / 2026-Q4 / 2026）
+  key: string;
+  label: string;
   startDate: string;
   endDate: string;
   tradingDays: number;
@@ -76,7 +117,7 @@ export interface AggregatedBar {
   close: number;
   pctChg: number;
   volume: number;
-  totalNetFlow: number;  // 周期内累计净流入（亿元）
+  totalNetFlow: number;
   hasAnomaly: boolean;
   etfs: EtfDailyRecord[];
 }

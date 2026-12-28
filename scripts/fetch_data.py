@@ -429,6 +429,78 @@ def compute_etf_daily_flow(
     }
 
 
+def build_water_level_payload(
+    *,
+    records: list[dict[str, Any]],
+    basket: dict[str, Any],
+    base_date_config: str = "2023-10-23",
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """
+    计算标准化复权份额（亿份）与国家队筹码水位序列：
+      standardized_shares(亿份) = sum(etf_shares_i(万份) * etf_nav_i / 10000) / (index_close / 1000)
+      - 绝对水位：current / max_historical * 100%
+      - 去底仓增量水位：(current - base) / (max_historical - base) * 100%
+    """
+    raw_points: list[tuple[str, float]] = []
+    for rec in records:
+        idx_close = float(rec["index"]["close"])
+        divisor = idx_close / 1000.0 if idx_close > 0 else 1.0
+        total_aum_yi = 0.0
+        for etf in rec["etfs"]:
+            etf_aum_yi = (float(etf["shares"]) * float(etf["close"])) / 10000.0
+            etf["standardized_shares"] = round(etf_aum_yi / divisor, 4)
+            total_aum_yi += etf_aum_yi
+        std_shares = round(total_aum_yi / divisor, 4)
+        raw_points.append((rec["date"], std_shares))
+
+    if not raw_points:
+        raise ValueError("无法从空记录计算筹码水位")
+
+    max_date, max_shares = max(raw_points, key=lambda x: x[1])
+    if max_shares <= 0:
+        max_shares = 1.0
+
+    # 定位底仓基准日：优先取 >= base_date_config 的首个交易日，否则回退首日
+    base_date, base_shares = raw_points[0]
+    for d, val in raw_points:
+        if d >= base_date_config:
+            base_date, base_shares = d, val
+            break
+
+    denom_inc = max_shares - base_shares
+    series: list[dict[str, Any]] = []
+    for d, val in raw_points:
+        abs_wl = round((val / max_shares) * 100.0, 2)
+        if denom_inc > 1e-6:
+            inc_wl = round(((val - base_shares) / denom_inc) * 100.0, 2)
+        else:
+            inc_wl = abs_wl
+        series.append({
+            "date": d,
+            "standardized_shares": round(val, 2),
+            "water_level": abs_wl,
+            "incremental_water_level": inc_wl,
+        })
+
+    latest = series[-1]
+    summary = {
+        "basket_id": basket["id"],
+        "label": basket.get("short_name", basket["index_name"]),
+        "member_count": len(basket["etfs"]),
+        "trading_days": len(series),
+        "current_shares": latest["standardized_shares"],
+        "current_date": latest["date"],
+        "max_shares": round(max_shares, 2),
+        "max_date": max_date,
+        "current_water_level": latest["water_level"],
+        "base_date_config": base_date_config,
+        "actual_base_date": base_date,
+        "base_shares": round(base_shares, 2),
+        "current_incremental_water_level": latest["incremental_water_level"],
+    }
+    return summary, series
+
+
 def validate_dataset(payload: dict[str, Any]) -> None:
     """校验输出 JSON 的结构完整性、日期单调性与数值有效性。"""
     if "meta" not in payload or "records" not in payload:
@@ -460,6 +532,14 @@ def validate_dataset(payload: dict[str, Any]) -> None:
         for etf in etfs:
             if etf.get("shares", -1) < 0 or not math.isfinite(etf.get("net_flow", math.nan)):
                 raise ValueError(f"{d} ETF {etf.get('code')} 数值异常: {etf}")
+
+    # 校验筹码水位序列与元数据
+    wl_series = payload.get("water_level_series")
+    summary = payload.get("summary")
+    if not isinstance(wl_series, list) or len(wl_series) != len(records):
+        raise ValueError("water_level_series 缺失或长度与 records 不一致")
+    if not isinstance(summary, dict) or summary.get("max_shares", 0) <= 0:
+        raise ValueError("summary 元数据缺失或 max_shares 非法")
 
 
 def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -642,6 +722,13 @@ def update_basket(
             for etf_row in rec["etfs"]:
                 prev_etf_state[etf_row["code"]] = (etf_row["shares"], etf_row["close"])
 
+    base_date_config = cfg.get("water_level", {}).get("base_date", "2023-10-23")
+    wl_summary, wl_series = build_water_level_payload(
+        records=merged_records,
+        basket=basket,
+        base_date_config=base_date_config,
+    )
+
     now_bjt = datetime.now(BJT).isoformat(timespec="seconds")
     payload = {
         "meta": {
@@ -663,6 +750,8 @@ def update_basket(
                 for e in etf_defs
             ],
         },
+        "summary": wl_summary,
+        "water_level_series": wl_series,
         "records": merged_records,
     }
 

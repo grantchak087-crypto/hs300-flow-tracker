@@ -1,10 +1,35 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "default_basket": "hs300",
   "anomaly_protection": {
     "share_change_pct_threshold": 0.4,
     "price_inverse_pct_threshold": 0.2,
     "handling": "smooth_aum"
+  },
+  "water_level": {
+    "base_date": "2023-10-23",
+    "featured_single_etfs": [
+      {
+        "code": "510300",
+        "basket_id": "hs300",
+        "label": "沪深300ETF华泰柏瑞"
+      },
+      {
+        "code": "510310",
+        "basket_id": "hs300",
+        "label": "沪深300ETF易方达"
+      },
+      {
+        "code": "510330",
+        "basket_id": "hs300",
+        "label": "沪深300ETF华夏"
+      },
+      {
+        "code": "510050",
+        "basket_id": "sz50",
+        "label": "上证50ETF华夏"
+      }
+    ]
   },
   "baskets": {
     "hs300": {
@@ -44,6 +69,131 @@
           "short_name": "嘉实",
           "exchange": "SZ",
           "secid": "0.159919"
+        }
+      ]
+    },
+    "sz50": {
+      "id": "sz50",
+      "name": "上证50核心ETF篮子",
+      "short_name": "上证50",
+      "index_code": "000016",
+      "index_secid": "1.000016",
+      "index_name": "上证50",
+      "output_file": "public/data/sz50_flow.json",
+      "enabled": true,
+      "etfs": [
+        {
+          "code": "510050",
+          "name": "华夏上证50ETF",
+          "short_name": "华夏50",
+          "exchange": "SH",
+          "secid": "1.510050"
+        },
+        {
+          "code": "510100",
+          "name": "易方达上证50ETF",
+          "short_name": "易方达50",
+          "exchange": "SH",
+          "secid": "1.510100"
+        }
+      ]
+    },
+    "zz500": {
+      "id": "zz500",
+      "name": "中证500核心ETF篮子",
+      "short_name": "中证500",
+      "index_code": "000905",
+      "index_secid": "1.000905",
+      "index_name": "中证500",
+      "output_file": "public/data/zz500_flow.json",
+      "enabled": true,
+      "etfs": [
+        {
+          "code": "510500",
+          "name": "南方中证500ETF",
+          "short_name": "南方500",
+          "exchange": "SH",
+          "secid": "1.510500"
+        },
+        {
+          "code": "512500",
+          "name": "华夏中证500ETF",
+          "short_name": "华夏500",
+          "exchange": "SH",
+          "secid": "1.512500"
+        }
+      ]
+    },
+    "zz1000": {
+      "id": "zz1000",
+      "name": "中证1000核心ETF篮子",
+      "short_name": "中证1000",
+      "index_code": "000852",
+      "index_secid": "1.000852",
+      "index_name": "中证1000",
+      "output_file": "public/data/zz1000_flow.json",
+      "enabled": true,
+      "etfs": [
+        {
+          "code": "512100",
+          "name": "南方中证1000ETF",
+          "short_name": "南方1000",
+          "exchange": "SH",
+          "secid": "1.512100"
+        },
+        {
+          "code": "159845",
+          "name": "华夏中证1000ETF",
+          "short_name": "华夏1000",
+          "exchange": "SZ",
+          "secid": "0.159845"
+        },
+        {
+          "code": "560010",
+          "name": "广发中证1000ETF",
+          "short_name": "广发1000",
+          "exchange": "SH",
+          "secid": "1.560010"
+        }
+      ]
+    },
+    "a500": {
+      "id": "a500",
+      "name": "中证A500核心ETF篮子",
+      "short_name": "中证A500",
+      "index_code": "000510",
+      "index_secid": "1.000510",
+      "index_name": "中证A500",
+      "output_file": "public/data/a500_flow.json",
+      "enabled": true,
+      "etfs": [
+        {
+          "code": "512050",
+          "name": "华夏A500ETF",
+          "short_name": "华夏A500",
+          "exchange": "SH",
+          "secid": "1.512050"
+        },
+        {
+          "code": "159338",
+          "name": "国泰中证A500ETF",
+          "short_name": "国泰A500",
+          "exchange": "SZ",
+          "secid": "0.159338"
+        },
+        {
+          "code": "560510",
+          "name": "泰康中证A500ETF",
+          "short_name": "泰康A500",
+          "exchange": "SH",
+          "secid": "1.560510"
+        },
+        {
+          "code": "159339",
+          "name": "景顺长城中证A500ETF",
+          "short_name": "景顺A500",
+          "exchange": "SZ",
+          "secid": "0.159339"
         }
       ]
     },
@@ -89,8 +239,8 @@
     },
     "cyb": {
       "id": "cyb",
-      "name": "创业板核心ETF篮子",
-      "short_name": "创业板",
+      "name": "创业板指核心ETF篮子",
+      "short_name": "创业板指",
       "index_code": "399006",
       "index_secid": "0.399006",
       "index_name": "创业板指",
@@ -124,131 +274,6 @@
           "short_name": "天弘创",
           "exchange": "SZ",
           "secid": "0.159977"
-        }
-      ]
-    },
-    "a500": {
-      "id": "a500",
-      "name": "中证A500核心ETF篮子",
-      "short_name": "中证A500",
-      "index_code": "000510",
-      "index_secid": "1.000510",
-      "index_name": "中证A500",
-      "output_file": "public/data/a500_flow.json",
-      "enabled": true,
-      "etfs": [
-        {
-          "code": "512050",
-          "name": "华夏A500ETF",
-          "short_name": "华夏A500",
-          "exchange": "SH",
-          "secid": "1.512050"
-        },
-        {
-          "code": "159338",
-          "name": "国泰中证A500ETF",
-          "short_name": "国泰A500",
-          "exchange": "SZ",
-          "secid": "0.159338"
-        },
-        {
-          "code": "560510",
-          "name": "泰康中证A500ETF",
-          "short_name": "泰康A500",
-          "exchange": "SH",
-          "secid": "1.560510"
-        },
-        {
-          "code": "159339",
-          "name": "景顺长城中证A500ETF",
-          "short_name": "景顺A500",
-          "exchange": "SZ",
-          "secid": "0.159339"
-        }
-      ]
-    },
-    "sz50": {
-      "id": "sz50",
-      "name": "上证50核心ETF篮子",
-      "short_name": "上证50",
-      "index_code": "000016",
-      "index_secid": "1.000016",
-      "index_name": "上证50",
-      "output_file": "public/data/sz50_flow.json",
-      "enabled": false,
-      "etfs": [
-        {
-          "code": "510050",
-          "name": "华夏上证50ETF",
-          "short_name": "华夏50",
-          "exchange": "SH",
-          "secid": "1.510050"
-        },
-        {
-          "code": "510100",
-          "name": "易方达上证50ETF",
-          "short_name": "易方达50",
-          "exchange": "SH",
-          "secid": "1.510100"
-        }
-      ]
-    },
-    "zz500": {
-      "id": "zz500",
-      "name": "中证500核心ETF篮子",
-      "short_name": "中证500",
-      "index_code": "000905",
-      "index_secid": "1.000905",
-      "index_name": "中证500",
-      "output_file": "public/data/zz500_flow.json",
-      "enabled": false,
-      "etfs": [
-        {
-          "code": "510500",
-          "name": "南方中证500ETF",
-          "short_name": "南方500",
-          "exchange": "SH",
-          "secid": "1.510500"
-        },
-        {
-          "code": "512500",
-          "name": "华夏中证500ETF",
-          "short_name": "华夏500",
-          "exchange": "SH",
-          "secid": "1.512500"
-        }
-      ]
-    },
-    "zz1000": {
-      "id": "zz1000",
-      "name": "中证1000核心ETF篮子",
-      "short_name": "中证1000",
-      "index_code": "000852",
-      "index_secid": "1.000852",
-      "index_name": "中证1000",
-      "output_file": "public/data/zz1000_flow.json",
-      "enabled": false,
-      "etfs": [
-        {
-          "code": "512100",
-          "name": "南方中证1000ETF",
-          "short_name": "南方1000",
-          "exchange": "SH",
-          "secid": "1.512100"
-        },
-        {
-          "code": "159845",
-          "name": "华夏中证1000ETF",
-          "short_name": "华夏1000",
-          "exchange": "SZ",
-          "secid": "0.159845"
-        },
-        {
-          "code": "560010",
-          "name": "广发中证1000ETF",
-          "short_name": "广发1000",
-          "exchange": "SH",
-          "secid": "1.560010"
         }
       ]
     }
