@@ -319,11 +319,9 @@ def fetch_tencent_kline(
     start_date: str,
     end_date: str,
 ) -> dict[str, dict[str, float]]:
-    """
-    直连腾讯财经历史日线接口（不复权），海外 GitHub Actions 节点访问极快且不限流。
-    """
+    """直连腾讯财经历史日线接口（不复权）。"""
     symbol = secid_to_tencent_symbol(secid)
-    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+    url = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
     params = {
         "param": f"{symbol},day,{start_date},{end_date},1500",
     }
@@ -338,11 +336,10 @@ def fetch_tencent_kline(
             raise ValueError(f"腾讯财经未返回 K 线数据: {symbol}")
         return {"klines": klines}
 
-    payload = with_retry(_req, desc=f"腾讯K线({symbol})", retries=3)
+    payload = with_retry(_req, desc=f"腾讯K线({symbol})", retries=2)
     result: dict[str, dict[str, float]] = {}
     prev_close: float | None = None
     for row in payload["klines"]:
-        # [date, open, close, high, low, volume, ...]
         d = str(row[0])[:10]
         open_p = float(row[1])
         close_p = float(row[2])
@@ -366,35 +363,14 @@ def fetch_tencent_kline(
     return result
 
 
-def fetch_index_ohlcv(
-    index_code: str,
-    index_secid: str,
-    start_date: str,
-    end_date: str,
-) -> dict[str, dict[str, float]]:
-    """抓取指数日线 OHLCV（优先腾讯直连，降级新浪 akshare）。"""
-    try:
-        return fetch_tencent_kline(index_secid, start_date, end_date)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("腾讯指数接口(%s)失败，降级新浪：%s", index_code, exc)
-
-    if ak is not None:
-        sym = secid_to_tencent_symbol(index_secid)
-        df = with_retry(
-            lambda: ak.stock_zh_index_daily(symbol=sym),
-            desc=f"新浪指数日线({sym})",
-            retries=2,
-        )
-        out: dict[str, dict[str, float]] = {}
-        prev_c: float | None = None
-        for _, row in df.iterrows():
-            d = str(row["date"])[:10]
-            if not (start_date <= d <= end_date):
-                prev_c = float(row["close"])
-                continue
-            c = float(row["close"])
+def _df_to_ohlcv_map(df: Any, start_date: str, end_date: str) -> dict[str, dict[str, float]]:
+    out: dict[str, dict[str, float]] = {}
+    prev_c: float | None = None
+    for _, row in df.iterrows():
+        d = str(row["date"])[:10]
+        c = float(row["close"])
+        if start_date <= d <= end_date:
             pct = round(((c - prev_c) / prev_c) * 100.0, 2) if prev_c and prev_c > 0 else 0.0
-            prev_c = c
             out[d] = {
                 "open": float(row["open"]),
                 "close": c,
@@ -403,9 +379,36 @@ def fetch_index_ohlcv(
                 "volume": float(row["volume"]),
                 "pct_chg": pct,
             }
-        if out:
-            return out
-    raise RuntimeError(f"无法获取指数 {index_code} 的历史行情")
+        prev_c = c
+    return out
+
+
+def fetch_index_ohlcv(
+    index_code: str,
+    index_secid: str,
+    start_date: str,
+    end_date: str,
+) -> dict[str, dict[str, float]]:
+    """抓取指数日线 OHLCV（优先新浪 akshare，降级腾讯直连）。"""
+    if ak is not None:
+        idx_fn = getattr(ak, "index_zh_daily_sina", None) or getattr(
+            ak, "stock_zh_index_daily", None
+        )
+        if idx_fn is not None:
+            sym = secid_to_tencent_symbol(index_secid)
+            try:
+                df = with_retry(
+                    lambda: idx_fn(symbol=sym),
+                    desc=f"新浪指数日线({sym})",
+                    retries=2,
+                )
+                out = _df_to_ohlcv_map(df, start_date, end_date)
+                if out:
+                    return out
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("新浪指数日线(%s)失败，降级腾讯直连：%s", sym, exc)
+
+    return fetch_tencent_kline(index_secid, start_date, end_date)
 
 
 def fetch_etf_ohlcv(
@@ -414,40 +417,24 @@ def fetch_etf_ohlcv(
     start_date: str,
     end_date: str,
 ) -> dict[str, dict[str, float]]:
-    """抓取单只 ETF 不复权日线收盘价（优先腾讯直连，降级新浪 akshare）。"""
-    try:
-        return fetch_tencent_kline(secid, start_date, end_date)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("腾讯ETF日线(%s)失败，降级新浪：%s", code, exc)
-
+    """抓取单只 ETF 不复权日线收盘价（优先新浪 akshare，降级腾讯直连）。"""
     if ak is not None:
-        sym = secid_to_tencent_symbol(secid)
-        df = with_retry(
-            lambda: ak.fund_etf_hist_sina(symbol=sym),
-            desc=f"新浪ETF日线({sym})",
-            retries=2,
-        )
-        out: dict[str, dict[str, float]] = {}
-        prev_c: float | None = None
-        for _, row in df.iterrows():
-            d = str(row["date"])[:10]
-            if not (start_date <= d <= end_date):
-                prev_c = float(row["close"])
-                continue
-            c = float(row["close"])
-            pct = round(((c - prev_c) / prev_c) * 100.0, 2) if prev_c and prev_c > 0 else 0.0
-            prev_c = c
-            out[d] = {
-                "open": float(row["open"]),
-                "close": c,
-                "high": float(row["high"]),
-                "low": float(row["low"]),
-                "volume": float(row["volume"]),
-                "pct_chg": pct,
-            }
-        if out:
-            return out
-    raise RuntimeError(f"无法获取 ETF {code} 的历史行情")
+        etf_fn = getattr(ak, "fund_etf_hist_sina", None)
+        if etf_fn is not None:
+            sym = secid_to_tencent_symbol(secid)
+            try:
+                df = with_retry(
+                    lambda: etf_fn(symbol=sym),
+                    desc=f"新浪ETF日线({sym})",
+                    retries=2,
+                )
+                out = _df_to_ohlcv_map(df, start_date, end_date)
+                if out:
+                    return out
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("新浪ETF日线(%s)失败，降级腾讯直连：%s", sym, exc)
+
+    return fetch_tencent_kline(secid, start_date, end_date)
 
 
 def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
