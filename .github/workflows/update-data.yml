@@ -17,9 +17,14 @@ on:
           - incremental
           - full
       days:
-        description: '全量回溯交易日数（仅 full 模式生效，建议 >= 260）'
+        description: '全量回溯交易日数（仅 full 模式且未填 start_date 时生效）'
         required: false
         default: '360'
+        type: string
+      start_date:
+        description: '精确起始日期（YYYY-MM-DD，如 2012-01-01，填了优先按此日期全量回溯）'
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -34,7 +39,7 @@ concurrency:
 jobs:
   fetch-and-commit:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     outputs:
       changed: ${{ steps.commit.outputs.changed }}
     steps:
@@ -57,8 +62,13 @@ jobs:
         run: |
           MODE="${{ github.event.inputs.mode || 'incremental' }}"
           DAYS="${{ github.event.inputs.days || '360' }}"
-          echo "Running fetch_data.py --all with mode=${MODE}, days=${DAYS}"
-          python3 scripts/fetch_data.py --all --mode "${MODE}" --days "${DAYS}"
+          START_DATE="${{ github.event.inputs.start_date || '' }}"
+          echo "Running fetch_data.py --all with mode=${MODE}, days=${DAYS}, start_date=${START_DATE}"
+          if [ -n "${START_DATE}" ]; then
+            python3 scripts/fetch_data.py --all --mode "${MODE}" --start-date "${START_DATE}"
+          else
+            python3 scripts/fetch_data.py --all --mode "${MODE}" --days "${DAYS}"
+          fi
 
       - name: Commit and push updated data
         id: commit

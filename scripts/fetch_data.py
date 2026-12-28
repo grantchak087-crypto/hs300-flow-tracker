@@ -475,31 +475,28 @@ def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, 
 
 
 _SZSE_NET_LOCK = threading.Lock()
+_SZSE_SNAPSHOT_ONCE: dict[str, float] | None = None
 
 
 def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
     """
-    直连深交所基金官网（fund.szse.cn）SHOWTYPE=xlsx 单次导出接口：
-    每个交易日仅需 1 次 HTTP 请求即可拿全深市全部 ETF 份额（替代 25 次 JSON 翻页，彻底避免限流）。
+    直连深交所基金官网（fund.szse.cn）CATALOGID=1000_lf 导出接口：
+    因该官方免费接口仅返回最新快照，每次运行仅请求 1 次并全流程复用，避免 3600 天重复下载耗时。
     返回总份额（万份）。
     """
-    global _SZSE_CONSECUTIVE_FAILS, _SZSE_CIRCUIT_OPEN
+    global _SZSE_CONSECUTIVE_FAILS, _SZSE_CIRCUIT_OPEN, _SZSE_SNAPSHOT_ONCE
     if requests is None or not codes or _SZSE_CIRCUIT_OPEN:
         return {}
 
-    with _CACHE_LOCK:
-        cached = _SZSE_DAILY_CACHE.get(trade_date)
-    if cached is not None:
-        return {c: cached[c] for c in codes if c in cached}
+    if _SZSE_SNAPSHOT_ONCE is not None:
+        return {c: _SZSE_SNAPSHOT_ONCE[c] for c in codes if c in _SZSE_SNAPSHOT_ONCE}
 
     import io
     import pandas as pd
 
     with _SZSE_NET_LOCK:
-        with _CACHE_LOCK:
-            cached = _SZSE_DAILY_CACHE.get(trade_date)
-        if cached is not None:
-            return {c: cached[c] for c in codes if c in cached}
+        if _SZSE_SNAPSHOT_ONCE is not None:
+            return {c: _SZSE_SNAPSHOT_ONCE[c] for c in codes if c in _SZSE_SNAPSHOT_ONCE}
         if _SZSE_CIRCUIT_OPEN:
             return {}
 
@@ -520,7 +517,7 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
                     raise ValueError(f"深交所 xlsx 响应过小({len(resp.content)}B)")
                 return resp.content
 
-            content = with_retry(_req, desc=f"深交所ETF份额xlsx({trade_date})", retries=2, base_delay=1.5)
+            content = with_retry(_req, desc=f"深交所ETF份额快照xlsx({trade_date})", retries=3, base_delay=1.5)
             df = pd.read_excel(io.BytesIO(content), dtype=str)
             if df is not None and not df.empty:
                 code_col = next((c for c in df.columns if "代码" in str(c)), df.columns[0])
@@ -536,23 +533,13 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
                         rv = str(row[vol_col]).replace(",", "").strip()
                         if rv and rv not in ("-", "nan", "None"):
                             val = float(rv)
-                            # 深交所“当前规模(份)”通常为份，大于 1e8 时除以 10000 转为万份
                             day_all[sc] = val / 10000.0 if val > 1e8 else val
 
-            time.sleep(0.35)
-            with _CACHE_LOCK:
-                _SZSE_CONSECUTIVE_FAILS = 0
-                _SZSE_DAILY_CACHE[trade_date] = day_all
+            _SZSE_SNAPSHOT_ONCE = day_all
+            logger.info("深交所最新 ETF 份额快照拉取完成（共 %d 只，全流程复用）。", len(day_all))
         except Exception as exc:  # noqa: BLE001
-            with _CACHE_LOCK:
-                _SZSE_CONSECUTIVE_FAILS += 1
-                if _SZSE_CONSECUTIVE_FAILS >= 5 and not _SZSE_CIRCUIT_OPEN:
-                    _SZSE_CIRCUIT_OPEN = True
-                    logger.error(
-                        "深交所接口连续 %d 次不可达，触发熔断保护：%s",
-                        _SZSE_CONSECUTIVE_FAILS,
-                        exc,
-                    )
+            _SZSE_CIRCUIT_OPEN = True
+            logger.error("深交所快照接口不可达，触发熔断保护：%s", exc)
             raise
 
     return {c: day_all[c] for c in codes if c in day_all}
@@ -765,6 +752,7 @@ def update_basket(
     days: int,
     dry_run: bool,
     catalog_cache: list[dict[str, str]] | None = None,
+    start_date_override: str | None = None,
 ) -> bool:
     basket = cfg["baskets"][basket_id]
     anomaly_cfg = cfg.get("anomaly_protection", {})
@@ -796,13 +784,16 @@ def update_basket(
     today_bjt = datetime.now(BJT).date()
     end_str = today_bjt.isoformat()
     if mode == "full" or not existing_records:
-        start_str = (today_bjt - timedelta(days=int(days * 1.6) + 25)).isoformat()
+        if start_date_override:
+            start_str = start_date_override
+        else:
+            start_str = (today_bjt - timedelta(days=int(days * 1.6) + 25)).isoformat()
     else:
         latest_existing = max(existing_records.keys())
         start_str = (date.fromisoformat(latest_existing) - timedelta(days=5)).isoformat()
 
     trade_dates = get_trading_calendar(start_str, end_str)
-    if mode == "full" and len(trade_dates) > days:
+    if mode == "full" and not start_date_override and len(trade_dates) > days:
         trade_dates = trade_dates[-days:]
 
     if not trade_dates:
@@ -880,7 +871,7 @@ def update_basket(
         else 0
     )
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         futs = [pool.submit(_fetch_day, d) for d in dates_to_fetch_shares]
         done_cnt = 0
         for fut in as_completed(futs):
@@ -905,7 +896,7 @@ def update_basket(
                     )
                     continue
             shares_by_date[d] = day_shares
-            if done_cnt % 50 == 0 or done_cnt == len(dates_to_fetch_shares):
+            if done_cnt % 250 == 0 or done_cnt == len(dates_to_fetch_shares):
                 logger.info("[%s] 份额抓取进度：%d / %d", basket_id, done_cnt, len(dates_to_fetch_shares))
 
     if not shares_by_date:
@@ -1078,6 +1069,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="全市场宽基ETF资金流向与筹码水位自动抓取脚本")
     parser.add_argument("--mode", choices=["incremental", "full"], default="incremental")
     parser.add_argument("--days", type=int, default=300)
+    parser.add_argument("--start-date", type=str, default=None, help="full 模式下精确起始日期（YYYY-MM-DD，如 2012-01-01）")
     parser.add_argument("--basket", type=str, default=None)
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -1123,6 +1115,7 @@ def main() -> int:
                 days=args.days,
                 dry_run=args.dry_run,
                 catalog_cache=catalog_cache,
+                start_date_override=args.start_date or None,
             )
         except Exception as exc:  # noqa: BLE001
             any_failed = True
