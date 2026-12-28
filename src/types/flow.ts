@@ -95,6 +95,8 @@ export interface FlowDatasetMeta {
   latest_date: string;
   is_sample_data?: boolean;
   trading_days: number;
+  szse_history_source?: string | null;
+  szse_daily_start_date?: string | null;
   etfs: EtfMeta[];
 }
 

@@ -26,6 +26,11 @@ on:
         required: false
         default: ''
         type: string
+      basket:
+        description: '可选：仅更新单个篮子（如 cyb），留空则更新全部 7 个篮子'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -63,12 +68,20 @@ jobs:
           MODE="${{ github.event.inputs.mode || 'incremental' }}"
           DAYS="${{ github.event.inputs.days || '360' }}"
           START_DATE="${{ github.event.inputs.start_date || '' }}"
-          echo "Running fetch_data.py --all with mode=${MODE}, days=${DAYS}, start_date=${START_DATE}"
-          if [ -n "${START_DATE}" ]; then
-            python3 scripts/fetch_data.py --all --mode "${MODE}" --start-date "${START_DATE}"
+          BASKET="${{ github.event.inputs.basket || '' }}"
+          ARGS="--mode ${MODE}"
+          if [ -n "${BASKET}" ]; then
+            ARGS="${ARGS} --basket ${BASKET}"
           else
-            python3 scripts/fetch_data.py --all --mode "${MODE}" --days "${DAYS}"
+            ARGS="${ARGS} --all"
           fi
+          if [ -n "${START_DATE}" ]; then
+            ARGS="${ARGS} --start-date ${START_DATE}"
+          else
+            ARGS="${ARGS} --days ${DAYS}"
+          fi
+          echo "Running fetch_data.py ${ARGS}"
+          python3 scripts/fetch_data.py ${ARGS}
 
       - name: Commit and push updated data
         id: commit

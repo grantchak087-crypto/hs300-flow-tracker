@@ -1024,3 +1024,13 @@ body {
   }
 }
 
+.quarterly-disclosure {
+  margin-top: 4px !important;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--accent-amber-soft);
+  color: var(--accent-amber);
+  font-size: 11px;
+  line-height: 1.5;
+}
+

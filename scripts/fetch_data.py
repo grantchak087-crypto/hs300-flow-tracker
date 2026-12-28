@@ -545,6 +545,98 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
     return {c: day_all[c] for c in codes if c in day_all}
 
 
+_SZSE_QUARTERLY_CACHE: dict[str, list[tuple[str, float]]] = {}
+
+
+def fetch_szse_quarterly_shares_history(code: str) -> list[tuple[str, float]]:
+    """
+    从天天基金 F10 公开页面抓取单只深市 ETF 的历史季报总份额（单位转换为万份）：
+    https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=gmbd&code=159915
+    返回按日期升序排列的 [(YYYY-MM-DD, shares_wan), ...]。
+    """
+    if requests is None:
+        return []
+    with _CACHE_LOCK:
+        if code in _SZSE_QUARTERLY_CACHE:
+            return _SZSE_QUARTERLY_CACHE[code]
+
+    url = "https://fundf10.eastmoney.com/FundArchivesDatas.aspx"
+    params = {"type": "gmbd", "code": code}
+    headers = {"Referer": f"https://fundf10.eastmoney.com/gmbd_{code}.html"}
+    points: list[tuple[str, float]] = []
+    try:
+        def _req() -> str:
+            resp = get_session().get(url, params=params, headers=headers, timeout=12)
+            resp.raise_for_status()
+            return resp.text
+
+        text = with_retry(_req, desc=f"天天基金季报份额({code})", retries=2, base_delay=0.8)
+        # 解析 HTML 表格行：<tr><td>2025-12-31</td><td>...</td><td>...</td><td>期末总份额(亿份)</td>...</tr>
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, flags=re.S | re.I)
+        for row_html in rows:
+            cells = [strip_html(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, flags=re.S | re.I)]
+            if len(cells) < 4:
+                continue
+            dt_str = cells[0].strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt_str):
+                continue
+            # 第 4 列（索引 3）为“期末总份额（亿份）”，乘以 10000 转为万份
+            raw_shares_yi = cells[3].replace(",", "").strip()
+            if raw_shares_yi and raw_shares_yi not in ("---", "--", "-"):
+                try:
+                    val_wan = round(float(raw_shares_yi) * 10000.0, 2)
+                    if val_wan > 0:
+                        points.append((dt_str, val_wan))
+                except ValueError:
+                    continue
+        points.sort(key=lambda x: x[0])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("拉取 %s 季报历史份额失败：%s", code, exc)
+
+    with _CACHE_LOCK:
+        _SZSE_QUARTERLY_CACHE[code] = points
+    return points
+
+
+def lookup_quarterly_share_on_date(
+    q_points: list[tuple[str, float]],
+    target_date: str,
+    latest_date: str,
+    latest_snapshot_wan: float,
+) -> float | None:
+    """
+    根据季报份额锚点与最新深交所快照，对历史交易日做线性平滑插值（还原历史存量水位走势）。
+    若 target_date 早于该 ETF 首个季报期 100 天以上，返回 None（视为尚未上市）。
+    """
+    if not q_points:
+        return latest_snapshot_wan
+
+    anchors = list(q_points)
+    if not anchors or anchors[-1][0] < latest_date:
+        anchors.append((latest_date, latest_snapshot_wan))
+
+    first_dt = date.fromisoformat(anchors[0][0])
+    cur_dt = date.fromisoformat(target_date)
+    if (first_dt - cur_dt).days > 100:
+        return None
+    if cur_dt <= first_dt:
+        return anchors[0][1]
+
+    for idx in range(len(anchors) - 1):
+        d0, v0 = anchors[idx]
+        d1, v1 = anchors[idx + 1]
+        if d0 <= target_date <= d1:
+            dt0 = date.fromisoformat(d0)
+            dt1 = date.fromisoformat(d1)
+            span = (dt1 - dt0).days
+            if span <= 0:
+                return v1
+            ratio = (cur_dt - dt0).days / span
+            return round(v0 + (v1 - v0) * ratio, 2)
+
+    return anchors[-1][1]
+
+
 def compute_etf_daily_flow(
     *,
     code: str,
@@ -990,9 +1082,21 @@ def update_basket(
         logger.info("[%s] 未获取到新的完整盘后份额数据，保留现有文件不变。", basket_id)
         return False
 
+    # 若为全量历史回溯且包含深市 ETF，拉取天天基金免费季报历史份额用于还原历史存量水位
+    sz_quarterly_maps: dict[str, list[tuple[str, float]]] = {}
+    if mode == "full" and sz_codes:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            q_futs = {pool.submit(fetch_szse_quarterly_shares_history, c): c for c in sz_codes}
+            for fut in as_completed(q_futs):
+                c = q_futs[fut]
+                sz_quarterly_maps[c] = fut.result()
+        loaded_q = sum(1 for v in sz_quarterly_maps.values() if v)
+        logger.info("[%s] 已拉取 %d/%d 只深市 ETF 的历史季报份额（用于还原历史存量水位）。", basket_id, loaded_q, len(sz_codes))
+
     all_dates = sorted(set(existing_records.keys()) | set(shares_by_date.keys()))
     merged_records: list[dict[str, Any]] = []
     prev_etf_state: dict[str, tuple[float, float]] = {}
+    latest_overall_date = all_dates[-1] if all_dates else ""
 
     for d in all_dates:
         if d in shares_by_date and d in index_map:
@@ -1016,20 +1120,62 @@ def update_basket(
                 else:
                     cur_close = price_bar["close"]
 
-                cur_shares = day_shares[code]
-                prev_shares, prev_close = prev_etf_state.get(code, (None, None))  # type: ignore[assignment]
-
-                row = compute_etf_daily_flow(
-                    code=code,
-                    name=etf["name"],
-                    short_name=etf["short_name"],
-                    cur_close=cur_close,
-                    prev_close=prev_close,
-                    cur_shares=cur_shares,
-                    prev_shares=prev_shares,
-                    index_pct_chg=idx_bar["pct_chg"],
-                    anomaly_cfg=anomaly_cfg,
+                is_sz_quarterly_backfill = (
+                    mode == "full"
+                    and etf["exchange"] == "SZ"
+                    and d < latest_overall_date
+                    and bool(sz_quarterly_maps.get(code))
                 )
+                if is_sz_quarterly_backfill:
+                    interp_shares = lookup_quarterly_share_on_date(
+                        q_points=sz_quarterly_maps[code],
+                        target_date=d,
+                        latest_date=latest_overall_date,
+                        latest_snapshot_wan=day_shares[code],
+                    )
+                    if interp_shares is None:
+                        continue
+                    cur_shares = interp_shares
+                    # 季报插值日仅还原历史存量水位，不伪造每日净流入柱
+                    row = {
+                        "code": code,
+                        "name": etf["name"],
+                        "short_name": etf["short_name"],
+                        "close": round(cur_close, 4),
+                        "shares": round(cur_shares, 2),
+                        "share_change": 0.0,
+                        "net_flow": 0.0,
+                        "anomaly": False,
+                        "anomaly_reason": None,
+                    }
+                else:
+                    cur_shares = day_shares[code]
+                    prev_shares, prev_close = prev_etf_state.get(code, (None, None))  # type: ignore[assignment]
+                    # 全量回溯的最后一天（从季报插值衔接今日快照）也不把季报差算成单日假流入
+                    if mode == "full" and etf["exchange"] == "SZ" and d == latest_overall_date:
+                        row = {
+                            "code": code,
+                            "name": etf["name"],
+                            "short_name": etf["short_name"],
+                            "close": round(cur_close, 4),
+                            "shares": round(cur_shares, 2),
+                            "share_change": 0.0,
+                            "net_flow": 0.0,
+                            "anomaly": False,
+                            "anomaly_reason": None,
+                        }
+                    else:
+                        row = compute_etf_daily_flow(
+                            code=code,
+                            name=etf["name"],
+                            short_name=etf["short_name"],
+                            cur_close=cur_close,
+                            prev_close=prev_close,
+                            cur_shares=cur_shares,
+                            prev_shares=prev_shares,
+                            index_pct_chg=idx_bar["pct_chg"],
+                            anomaly_cfg=anomaly_cfg,
+                        )
                 etf_rows.append(row)
                 total_net_flow += row["net_flow"]
                 if row["anomaly"]:
@@ -1077,6 +1223,16 @@ def update_basket(
 
     now_bjt = datetime.now(BJT).isoformat(timespec="seconds")
     active_latest_codes = {e["code"] for e in merged_records[-1]["etfs"]}
+    has_sz_quarterly = bool(sz_codes) and (
+        bool(sz_quarterly_maps)
+        or (
+            output_path.exists()
+            and json.load(output_path.open("r", encoding="utf-8"))
+            .get("meta", {})
+            .get("szse_history_source")
+            == "quarterly_f10"
+        )
+    )
     payload = {
         "meta": {
             "basket_id": basket["id"],
@@ -1088,6 +1244,8 @@ def update_basket(
             "is_sample_data": False,
             "trading_days": len(merged_records),
             "auto_discovered_count": auto_added,
+            "szse_history_source": "quarterly_f10" if has_sz_quarterly else None,
+            "szse_daily_start_date": "2026-12-28" if has_sz_quarterly else None,
             "etfs": [
                 {
                     "code": e["code"],
