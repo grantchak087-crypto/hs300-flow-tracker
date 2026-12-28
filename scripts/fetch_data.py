@@ -479,8 +479,9 @@ _SZSE_NET_LOCK = threading.Lock()
 
 def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
     """
-    直连深交所基金官网（fund.szse.cn）公开 ETF 份额接口：
-    使用专用串行锁 + PAGESIZE=500 + 温和限速，避免并发触发深交所流控；返回总份额（万份）。
+    直连深交所基金官网（fund.szse.cn）SHOWTYPE=xlsx 单次导出接口：
+    每个交易日仅需 1 次 HTTP 请求即可拿全深市全部 ETF 份额（替代 25 次 JSON 翻页，彻底避免限流）。
+    返回总份额（万份）。
     """
     global _SZSE_CONSECUTIVE_FAILS, _SZSE_CIRCUIT_OPEN
     if requests is None or not codes or _SZSE_CIRCUIT_OPEN:
@@ -491,8 +492,10 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
     if cached is not None:
         return {c: cached[c] for c in codes if c in cached}
 
+    import io
+    import pandas as pd
+
     with _SZSE_NET_LOCK:
-        # 二次检查缓存（可能刚被上一个等待线程填充）
         with _CACHE_LOCK:
             cached = _SZSE_DAILY_CACHE.get(trade_date)
         if cached is not None:
@@ -500,45 +503,44 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
         if _SZSE_CIRCUIT_OPEN:
             return {}
 
-        url = "https://fund.szse.cn/api/report/ShowReport/data"
+        url = "https://fund.szse.cn/api/report/ShowReport"
         headers = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
+        params = {
+            "SHOWTYPE": "xlsx",
+            "CATALOGID": "1945",
+            "TABKEY": "tab1",
+            "txtQueryDate": trade_date,
+            "random": str(random.random()),
+        }
         day_all: dict[str, float] = {}
-        page = 1
-        page_count = 1
         try:
-            while page <= page_count and page <= 15:
-                params = {
-                    "SHOWTYPE": "JSON",
-                    "CATALOGID": "1945",
-                    "TABKEY": "tab1",
-                    "txtQueryDate": trade_date,
-                    "PAGENO": str(page),
-                    "PAGESIZE": "500",
-                    "random": str(random.random()),
-                }
+            def _req() -> bytes:
+                resp = get_session().get(url, params=params, headers=headers, timeout=15)
+                resp.raise_for_status()
+                if len(resp.content) < 500:
+                    raise ValueError(f"深交所 xlsx 响应过小({len(resp.content)}B)")
+                return resp.content
 
-                def _req(p: dict[str, str] = params) -> Any:
-                    resp = get_session().get(url, params=p, headers=headers, timeout=12)
-                    resp.raise_for_status()
-                    return resp.json()
+            content = with_retry(_req, desc=f"深交所ETF份额xlsx({trade_date})", retries=2, base_delay=1.5)
+            df = pd.read_excel(io.BytesIO(content), dtype=str)
+            if df is not None and not df.empty:
+                code_col = next((c for c in df.columns if "代码" in str(c)), df.columns[0])
+                vol_col = next(
+                    (c for c in df.columns if "当前规模" in str(c) or "份额" in str(c) or "规模" in str(c)),
+                    None,
+                )
+                if vol_col is not None:
+                    for _, row in df.iterrows():
+                        sc = str(row[code_col]).strip().zfill(6)
+                        if not (len(sc) == 6 and sc.isdigit()):
+                            continue
+                        rv = str(row[vol_col]).replace(",", "").strip()
+                        if rv and rv not in ("-", "nan", "None"):
+                            val = float(rv)
+                            # 深交所“当前规模(份)”通常为份，大于 1e8 时除以 10000 转为万份
+                            day_all[sc] = val / 10000.0 if val > 1e8 else val
 
-                payload = with_retry(_req, desc=f"深交所ETF份额({trade_date}#p{page})", retries=2, base_delay=1.2)
-                if not isinstance(payload, list) or not payload:
-                    break
-                meta = payload[0].get("metadata") or {}
-                page_count = int(meta.get("pagecount") or 1)
-                rows = payload[0].get("data") or []
-                for item in rows:
-                    item_code = strip_html(item.get("jjdm", ""))
-                    if not item_code:
-                        continue
-                    raw_val = item.get("dqgm") or item.get("fe")
-                    if raw_val is not None and str(raw_val).strip() not in ("", "-"):
-                        val = float(str(raw_val).replace(",", ""))
-                        day_all[item_code] = val / 10000.0 if val > 1e8 else val
-                page += 1
-                time.sleep(0.28)
-
+            time.sleep(0.35)
             with _CACHE_LOCK:
                 _SZSE_CONSECUTIVE_FAILS = 0
                 _SZSE_DAILY_CACHE[trade_date] = day_all
@@ -548,7 +550,7 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
                 if _SZSE_CONSECUTIVE_FAILS >= 5 and not _SZSE_CIRCUIT_OPEN:
                     _SZSE_CIRCUIT_OPEN = True
                     logger.error(
-                        "深交所接口连续 %d 次不可达，触发熔断保护（避免任务超时）：%s",
+                        "深交所接口连续 %d 次不可达，触发熔断保护：%s",
                         _SZSE_CONSECUTIVE_FAILS,
                         exc,
                     )
