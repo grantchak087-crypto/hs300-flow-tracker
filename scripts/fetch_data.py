@@ -627,6 +627,92 @@ def compute_etf_daily_flow(
     }
 
 
+def sanitize_cross_day_splits(
+    records: list[dict[str, Any]],
+    anomaly_cfg: dict[str, Any],
+) -> int:
+    """
+    A 股 ETF 基金拆分/合并折算常见于 T 日登记份额变动、T+1 日调整交易收盘价。
+    本函数扫描相邻交易日（T 与 T+1），识别跨日反向折算并同时修正：
+      1. 当日单只 ETF 净流入（按 T+1 折算后价格计算真实总规模差，剔除假天量柱）
+      2. 当日篮子 total_net_flow 与 has_anomaly
+      3. 记录 effective_close 供水位计算消除 1 日假水位坑
+    返回修复的异常事件数。
+    """
+    share_thresh = float(anomaly_cfg.get("share_change_pct_threshold", 0.35))
+    price_thresh = float(anomaly_cfg.get("price_inverse_pct_threshold", 0.20))
+    fixed_count = 0
+
+    prev_map: dict[str, tuple[float, float]] = {}
+    for i, rec in enumerate(records):
+        nxt_map = (
+            {e["code"]: e for e in records[i + 1].get("etfs", [])}
+            if i + 1 < len(records)
+            else {}
+        )
+        idx_pct = float(rec["index"].get("pct_chg", 0.0))
+        rec_total = 0.0
+        rec_anomaly = False
+
+        for etf in rec.get("etfs", []):
+            code = etf["code"]
+            cur_shares = float(etf["shares"])
+            cur_close = float(etf["close"])
+            etf.pop("_effective_close", None)
+
+            if code in prev_map and prev_map[code][0] > 0:
+                prev_shares, prev_close = prev_map[code]
+                share_chg_pct = (cur_shares - prev_shares) / prev_shares
+                price_chg_t = (cur_close - prev_close) / prev_close if prev_close > 0 else 0.0
+                nxt_close = (
+                    float(nxt_map[code]["close"])
+                    if code in nxt_map and nxt_map[code].get("close", 0) > 0
+                    else cur_close
+                )
+                price_chg_t1 = (nxt_close - cur_close) / cur_close if cur_close > 0 else 0.0
+
+                is_same_day_split = (
+                    abs(share_chg_pct) > share_thresh
+                    and abs(price_chg_t) > price_thresh
+                    and (share_chg_pct * price_chg_t < 0)
+                )
+                is_next_day_split = (
+                    abs(share_chg_pct) > share_thresh
+                    and abs(price_chg_t1) > price_thresh
+                    and (share_chg_pct * price_chg_t1 < 0)
+                )
+
+                if is_same_day_split or is_next_day_split:
+                    eff_close = nxt_close if is_next_day_split else cur_close
+                    prev_aum_yi = (prev_shares * prev_close) / 10000.0
+                    cur_aum_yi = (cur_shares * eff_close) / 10000.0
+                    expected_aum_yi = prev_aum_yi * (1.0 + idx_pct / 100.0)
+                    etf["net_flow"] = round(cur_aum_yi - expected_aum_yi, 4)
+                    etf["anomaly"] = True
+                    etf["_effective_close"] = eff_close
+                    if is_next_day_split:
+                        etf["anomaly_reason"] = (
+                            f"T日份额变动{share_chg_pct:+.1%}且T+1日价格反向折算{price_chg_t1:+.1%}"
+                            "（基金拆分/合并），已按折算后总规模平滑"
+                        )
+                    else:
+                        etf["anomaly_reason"] = (
+                            f"单日份额变动{share_chg_pct:+.1%}且价格反向折算{price_chg_t:+.1%}"
+                            "（基金拆分/合并），已按总规模平滑"
+                        )
+                    fixed_count += 1
+
+            rec_total += float(etf["net_flow"])
+            if etf.get("anomaly"):
+                rec_anomaly = True
+            prev_map[code] = (cur_shares, cur_close)
+
+        rec["total_net_flow"] = round(rec_total, 4)
+        rec["has_anomaly"] = rec_anomaly
+
+    return fixed_count
+
+
 def build_water_level_payload(
     *,
     records: list[dict[str, Any]],
@@ -640,7 +726,8 @@ def build_water_level_payload(
         divisor = idx_close / 1000.0 if idx_close > 0 else 1.0
         total_aum_yi = 0.0
         for etf in rec["etfs"]:
-            etf_aum_yi = (float(etf["shares"]) * float(etf["close"])) / 10000.0
+            eff_close = float(etf.pop("_effective_close", etf["close"]))
+            etf_aum_yi = (float(etf["shares"]) * eff_close) / 10000.0
             etf["standardized_shares"] = round(etf_aum_yi / divisor, 4)
             total_aum_yi += etf_aum_yi
         std_shares = round(total_aum_yi / divisor, 4)
@@ -976,6 +1063,10 @@ def update_basket(
         logger.warning("[%s] 合并后无有效记录，放弃写入。", basket_id)
         return False
 
+    fixed_splits = sanitize_cross_day_splits(merged_records, anomaly_cfg)
+    if fixed_splits > 0:
+        logger.info("[%s] 跨日折算保护已自动平滑 %d 起基金拆分/合并事件。", basket_id, fixed_splits)
+
     base_date_config = cfg.get("water_level", {}).get("base_date", "2023-10-23")
     wl_summary, wl_series = build_water_level_payload(
         records=merged_records,
@@ -1074,6 +1165,7 @@ def main() -> int:
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument("--reprocess-local", action="store_true", help="对本地已有 JSON 执行跨日折算清洗并重算水位")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -1085,6 +1177,27 @@ def main() -> int:
         target_ids = [args.basket]
     else:
         target_ids = [bid for bid, b in baskets_cfg.items() if b.get("enabled")]
+
+    if args.reprocess_local:
+        anomaly_cfg = cfg.get("anomaly_protection", {})
+        base_date_config = cfg.get("water_level", {}).get("base_date", "2023-10-23")
+        for bid in target_ids:
+            basket = baskets_cfg[bid]
+            out_path = ROOT / basket["output_file"]
+            payload = json.load(out_path.open("r", encoding="utf-8"))
+            fixed = sanitize_cross_day_splits(payload["records"], anomaly_cfg)
+            wl_summary, wl_series = build_water_level_payload(
+                records=payload["records"],
+                basket=basket,
+                base_date_config=base_date_config,
+                member_count_override=len(payload["records"][-1]["etfs"]),
+            )
+            payload["summary"] = wl_summary
+            payload["water_level_series"] = wl_series
+            validate_dataset(payload)
+            atomic_write_json(out_path, payload)
+            logger.info("[%s] 本地重算完成：平滑 %d 起跨日折算，水位 %.1f%%。", bid, fixed, wl_summary["current_water_level"])
+        return 0
 
     if args.validate_only:
         for bid in target_ids:
