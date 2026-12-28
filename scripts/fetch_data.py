@@ -526,6 +526,7 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
                     None,
                 )
                 if vol_col is not None:
+                    col_str = str(vol_col)
                     for _, row in df.iterrows():
                         sc = str(row[code_col]).strip().zfill(6)
                         if not (len(sc) == 6 and sc.isdigit()):
@@ -533,7 +534,13 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
                         rv = str(row[vol_col]).replace(",", "").strip()
                         if rv and rv not in ("-", "nan", "None"):
                             val = float(rv)
-                            day_all[sc] = val / 10000.0 if val > 1e8 else val
+                            if "亿" in col_str:
+                                day_all[sc] = round(val * 10000.0, 2)
+                            elif "万" in col_str:
+                                day_all[sc] = round(val, 2)
+                            else:
+                                # 深交所 fund.szse.cn CATALOGID=1000_lf「当前规模」单位恒为「份」，统一除以 10000 转为万份
+                                day_all[sc] = round(val / 10000.0, 2)
 
             _SZSE_SNAPSHOT_ONCE = day_all
             logger.info("深交所最新 ETF 份额快照拉取完成（共 %d 只，全流程复用）。", len(day_all))
