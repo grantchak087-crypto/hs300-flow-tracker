@@ -507,9 +507,8 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
         headers = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
         params = {
             "SHOWTYPE": "xlsx",
-            "CATALOGID": "1945",
+            "CATALOGID": "1000_lf",
             "TABKEY": "tab1",
-            "txtQueryDate": trade_date,
             "random": str(random.random()),
         }
         day_all: dict[str, float] = {}
@@ -888,6 +887,9 @@ def update_basket(
             done_cnt += 1
             d, day_shares = fut.result()
             if not day_shares:
+                continue
+            # 若篮子包含上交所 ETF，必须确保上交所当日份额已披露，避免写入只有深市快照的半截日期
+            if sh_codes and not any(c in day_shares for c in sh_codes):
                 continue
             anchor_hit = [c for c in anchor_codes if c in day_shares]
             if not anchor_hit and len(day_shares) < max(1, len(etf_defs) // 4):
