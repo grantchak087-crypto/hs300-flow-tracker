@@ -652,6 +652,28 @@ body {
   background: var(--bg-subtle);
 }
 
+.etf-expand-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 12px;
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.etf-expand-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
 .etf-name-col {
   display: flex;
   flex-direction: column;

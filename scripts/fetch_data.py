@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 """
-沪深300国家队资金流向每日自动抓取与增量更新脚本（零服务器架构数据层）
+国家队核心宽基 ETF 资金流向 & 筹码水位每日自动抓取脚本（零服务器架构数据层）
 
-数据源策略（内置重试与双源容灾）：
-  1. 指数日线 OHLCV：优先 akshare (index_zh_a_hist)，降级直连东方财富历史 K 线接口。
-  2. ETF 日线收盘价（不复权）：优先 akshare (fund_etf_hist_em, adjust="")，降级东方财富不复权接口。
-  3. ETF 每日总份额（万份）：
-     - 上交所（SH）：直连上交所官网公开 ETF 规模接口 (query.sse.com.cn)
-     - 深交所（SZ）：直连深交所官网公开 ETF 份额接口 (www.szse.cn)
-     - 降级：akshare 实时/盘后 ETF 规模接口（仅用于最新交易日兜底）
-
-用法示例：
-  # 每日增量更新（GitHub Actions 默认运行模式）
-  python3 scripts/fetch_data.py --mode incremental
-
-  # 首次全量拉取近 500 个交易日历史数据
-  python3 scripts/fetch_data.py --mode full --days 500
-
-  # 仅校验现有 JSON 文件完整性与异常保护逻辑自检
-  python3 scripts/fetch_data.py --validate-only
+核心能力：
+  1. 官网全量自动发现（auto_discover_official_etfs）：
+     - 每次运行自动拉取上交所（query.sse.com.cn）与深交所（www.szse.cn）全市场公开 ETF 目录，
+       按标的指数代码与纯净跟踪规则自动合并所有在市跟踪 ETF（含新上市 ETF），杜绝漏统计偏差。
+  2. 双源行情与批量份额抓取：
+     - 指数 & ETF 日线收盘价（不复权）：优先 akshare，失败自动降级东方财富直连。
+     - ETF 每日总份额（万份）：上交所单日一次全量拉取 + 深交所分页批量拉取。
+  3. 历史上市日期兼容 & 盘后延迟披露保护：
+     - 历史日期自动按“当日已上市 ETF”统计，不会因新基金未上市而丢弃历史交易日；
+     - 新上市 ETF 首日 share_change=0、net_flow=0，避免 IPO 初始份额造成假天量流入；
+     - 最新交易日若活跃 ETF 披露率低于 90%，视为交易所盘后延迟披露，留待次日 08:30 补齐。
+  4. 异常值保护 + 标准化复权筹码水位：
+     - 自动识别基金拆分/合并并按总规模平滑；
+     - 输出 standardized_shares（亿份）、water_level（绝对水位）与 incremental_water_level（去底仓水位）。
 """
 
 from __future__ import annotations
@@ -29,6 +26,7 @@ import logging
 import math
 import os
 import random
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -54,7 +52,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
-logger = logging.getLogger("hs300_flow_fetcher")
+logger = logging.getLogger("etf_flow_fetcher")
 
 T = TypeVar("T")
 
@@ -66,6 +64,10 @@ COMMON_HEADERS = {
     ),
     "Accept": "application/json, text/plain, */*",
 }
+
+
+def strip_html(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", str(text or "")).strip()
 
 
 def with_retry(
@@ -98,6 +100,190 @@ def with_retry(
 def load_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     with config_path.open("r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def match_etf_to_basket(
+    *,
+    code: str,
+    name: str,
+    tracked_index_text: str,
+    basket: dict[str, Any],
+) -> bool:
+    """判断交易所官网公布的一只 ETF 是否纯净跟踪目标宽基指数。"""
+    rules = basket.get("tracking_rules") or {}
+    if not rules:
+        return False
+
+    exclude_kws = rules.get("exclude_keywords") or []
+    combined_name = f"{name} {tracked_index_text}"
+    for bad in exclude_kws:
+        if bad and bad in combined_name:
+            return False
+
+    index_codes = rules.get("index_codes") or []
+    if tracked_index_text:
+        for ic in index_codes:
+            if ic in tracked_index_text:
+                return True
+
+    include_kws = rules.get("include_keywords") or []
+    for kw in include_kws:
+        if kw and (kw in name or kw in tracked_index_text):
+            return True
+
+    return False
+
+
+def fetch_official_sse_etf_catalog() -> list[dict[str, str]]:
+    """从上交所官网公开接口获取全市场在市 ETF 列表（代码、简称、跟踪指数）。"""
+    if requests is None:
+        return []
+    url = "https://query.sse.com.cn/commonQuery.do"
+    headers = {
+        **COMMON_HEADERS,
+        "Referer": "https://www.sse.com.cn/assortment/fund/etf/home/",
+    }
+    params = {
+        "isPagination": "false",
+        "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFLIST_SEARCH_L",
+    }
+
+    def _req() -> dict[str, Any]:
+        resp = requests.get(url, params=params, headers=headers, timeout=15)
+        resp.raise_for_status()
+        return resp.json()
+
+    data = with_retry(_req, desc="上交所全量ETF目录", retries=2)
+    rows = data.get("result") or []
+    out: list[dict[str, str]] = []
+    for item in rows:
+        code = str(item.get("FUND_ID") or item.get("SEC_CODE") or "").strip()
+        if not (len(code) == 6 and code.isdigit()):
+            continue
+        name = str(
+            item.get("FUND_ABBR") or item.get("SEC_NAME") or item.get("FUND_NAME") or code
+        ).strip()
+        tracked = str(
+            item.get("INDEX_CODE") or item.get("TARGET_INDEX") or item.get("BENCHMARK") or ""
+        ).strip()
+        out.append({
+            "code": code,
+            "name": name,
+            "short_name": name[:8],
+            "exchange": "SH",
+            "secid": f"1.{code}",
+            "tracked_index": tracked,
+        })
+    return out
+
+
+def fetch_official_szse_etf_catalog() -> list[dict[str, str]]:
+    """从深交所官网公开接口分页获取全市场在市 ETF 列表（代码、简称、跟踪指数）。"""
+    if requests is None:
+        return []
+    url = "https://www.szse.cn/api/report/ShowReport/data"
+    headers = {
+        **COMMON_HEADERS,
+        "Referer": "https://www.szse.cn/market/product/list/etfList/index.html",
+    }
+    out: list[dict[str, str]] = []
+    page = 1
+    page_count = 1
+    while page <= page_count and page <= 30:
+        params = {
+            "SHOWTYPE": "JSON",
+            "CATALOGID": "1945",
+            "TABKEY": "tab1",
+            "PAGENO": str(page),
+            "PAGESIZE": "100",
+            "random": str(random.random()),
+        }
+
+        def _req(p: dict[str, str] = params) -> Any:
+            resp = requests.get(url, params=p, headers=headers, timeout=15)
+            resp.raise_for_status()
+            return resp.json()
+
+        payload = with_retry(_req, desc=f"深交所全量ETF目录(第{page}页)", retries=2)
+        if not isinstance(payload, list) or not payload:
+            break
+        meta = payload[0].get("metadata") or {}
+        page_count = int(meta.get("pagecount") or 1)
+        rows = payload[0].get("data") or []
+        for item in rows:
+            code = strip_html(item.get("jjdm", ""))
+            if not (len(code) == 6 and code.isdigit()):
+                continue
+            name = strip_html(item.get("jjjc") or item.get("jjmc") or code)
+            tracked = strip_html(item.get("nhzs") or item.get("gzbd") or "")
+            out.append({
+                "code": code,
+                "name": name,
+                "short_name": name[:8],
+                "exchange": "SZ",
+                "secid": f"0.{code}",
+                "tracked_index": tracked,
+            })
+        page += 1
+        time.sleep(0.1)
+    return out
+
+
+def discover_and_merge_etfs(
+    cfg: dict[str, Any],
+    basket: dict[str, Any],
+    catalog_cache: list[dict[str, str]] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """
+    将配置文件中的种子 ETF 池与上交所/深交所官网自动发现的全量 ETF 合并去重。
+    返回 (合并后的 ETF 列表, 自动新发现的数量)。
+    """
+    seed_etfs: list[dict[str, Any]] = [dict(e) for e in basket.get("etfs", [])]
+    seen = {e["code"] for e in seed_etfs}
+
+    if not cfg.get("auto_discover_official_etfs", True):
+        return seed_etfs, 0
+
+    if catalog_cache is None:
+        catalog_cache = []
+        try:
+            catalog_cache.extend(fetch_official_sse_etf_catalog())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("上交所官网 ETF 目录拉取失败，将使用内置全量池：%s", exc)
+        try:
+            catalog_cache.extend(fetch_official_szse_etf_catalog())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("深交所官网 ETF 目录拉取失败，将使用内置全量池：%s", exc)
+
+    added = 0
+    for item in catalog_cache:
+        code = item["code"]
+        if code in seen:
+            continue
+        if match_etf_to_basket(
+            code=code,
+            name=item["name"],
+            tracked_index_text=item.get("tracked_index", ""),
+            basket=basket,
+        ):
+            seed_etfs.append({
+                "code": code,
+                "name": item["name"],
+                "short_name": item["short_name"],
+                "exchange": item["exchange"],
+                "secid": item["secid"],
+            })
+            seen.add(code)
+            added += 1
+
+    if added > 0:
+        logger.info(
+            "[%s] 从交易所官网自动新发现 %d 只跟踪 ETF（当前篮子合计 %d 只）",
+            basket["id"],
+            added,
+            len(seed_etfs),
+        )
+    return seed_etfs, added
 
 
 def get_trading_calendar(start_date: str, end_date: str) -> list[str]:
@@ -144,7 +330,7 @@ def fetch_eastmoney_kline(
         "secid": secid,
         "fields1": "f1,f2,f3,f4,f5,f6",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
-        "klt": "101",  # 日K
+        "klt": "101",
         "fqt": str(fqt),
         "beg": start_date.replace("-", ""),
         "end": end_date.replace("-", ""),
@@ -163,7 +349,6 @@ def fetch_eastmoney_kline(
     result: dict[str, dict[str, float]] = {}
     for row in payload["data"]["klines"]:
         parts = row.split(",")
-        # date, open, close, high, low, volume, amount, amplitude, pct_chg, ...
         d = parts[0]
         result[d] = {
             "open": float(parts[1]),
@@ -256,9 +441,7 @@ def fetch_etf_ohlcv(
 
 
 def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
-    """
-    直连上交所公开 ETF 规模接口，返回指定交易日各上交所 ETF 的总份额（单位：万份）。
-    """
+    """直连上交所公开 ETF 规模接口，单次请求返回指定交易日全量上交所 ETF 总份额（万份）。"""
     if requests is None or not codes:
         return {}
 
@@ -286,14 +469,13 @@ def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, 
         if sec_code in codes:
             raw_vol = item.get("TOT_VOL")
             if raw_vol is not None and str(raw_vol).strip() not in ("", "-"):
-                # 上交所 TOT_VOL 单位为万份
                 result[sec_code] = float(str(raw_vol).replace(",", ""))
     return result
 
 
 def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
     """
-    直连深交所公开 ETF 份额接口，返回指定交易日各深交所 ETF 的总份额（单位：万份）。
+    直连深交所公开 ETF 份额接口（分页批量拉取，避免逐只请求耗时），返回总份额（万份）。
     """
     if requests is None or not codes:
         return {}
@@ -304,15 +486,16 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
         "Referer": "https://www.szse.cn/market/product/list/etfList/index.html",
     }
     result: dict[str, float] = {}
-
-    for code in sorted(codes):
+    page = 1
+    page_count = 1
+    while page <= page_count and page <= 30:
         params = {
             "SHOWTYPE": "JSON",
             "CATALOGID": "1945",
             "TABKEY": "tab1",
-            "txtQueryKey": code,
             "txtQueryDate": trade_date,
-            "PAGENO": "1",
+            "PAGENO": str(page),
+            "PAGESIZE": "100",
             "random": str(random.random()),
         }
 
@@ -321,23 +504,23 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
             resp.raise_for_status()
             return resp.json()
 
-        payload = with_retry(_req, desc=f"深交所ETF份额({code}@{trade_date})", retries=3)
+        payload = with_retry(_req, desc=f"深交所ETF份额({trade_date}#p{page})", retries=3)
         if not isinstance(payload, list) or not payload:
-            continue
+            break
+        meta = payload[0].get("metadata") or {}
+        page_count = int(meta.get("pagecount") or 1)
         rows = payload[0].get("data") or []
         for item in rows:
-            item_code = str(item.get("jjdm", "")).strip()
-            # 去掉可能包含的 HTML <a> 标签
-            if ">" in item_code and "<" in item_code:
-                item_code = item_code.split(">")[1].split("<")[0].strip()
-            if item_code == code:
-                # 深交所 dqgm（当前规模/总份额）单位通常为份或万份，按数值量级标准化为万份
+            item_code = strip_html(item.get("jjdm", ""))
+            if item_code in codes:
                 raw_val = item.get("dqgm") or item.get("fe")
                 if raw_val is not None and str(raw_val).strip() not in ("", "-"):
                     val = float(str(raw_val).replace(",", ""))
-                    # 若数值大于 1e8，说明接口返回单位为“份”，需除以 10000 转为“万份”
-                    result[code] = val / 10000.0 if val > 1e8 else val
-                break
+                    result[item_code] = val / 10000.0 if val > 1e8 else val
+        if len(result) >= len(codes):
+            break
+        page += 1
+        time.sleep(0.08)
     return result
 
 
@@ -357,7 +540,7 @@ def compute_etf_daily_flow(
     核心计算公式 + 异常值保护（基金拆分/合并检测）：
       - 每日份额变化(万份) = 当日总份额(万份) - 上一交易日总份额(万份)
       - 每日净流入(亿元)   = 每日份额变化(万份) * 当日收盘价 / 10000
-      - 异常值保护：若 |份额变动率| > 40% 且 价格反向变动 > 20%，标记异常并按总规模差平滑处理
+      - 新上市首日（prev_shares is None）：share_change=0, net_flow=0，避免 IPO 假天量
     """
     if prev_shares is None or prev_shares <= 0:
         return {
@@ -434,12 +617,11 @@ def build_water_level_payload(
     records: list[dict[str, Any]],
     basket: dict[str, Any],
     base_date_config: str = "2023-10-23",
+    member_count_override: int | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """
     计算标准化复权份额（亿份）与国家队筹码水位序列：
       standardized_shares(亿份) = sum(etf_shares_i(万份) * etf_nav_i / 10000) / (index_close / 1000)
-      - 绝对水位：current / max_historical * 100%
-      - 去底仓增量水位：(current - base) / (max_historical - base) * 100%
     """
     raw_points: list[tuple[str, float]] = []
     for rec in records:
@@ -460,7 +642,6 @@ def build_water_level_payload(
     if max_shares <= 0:
         max_shares = 1.0
 
-    # 定位底仓基准日：优先取 >= base_date_config 的首个交易日，否则回退首日
     base_date, base_shares = raw_points[0]
     for d, val in raw_points:
         if d >= base_date_config:
@@ -483,10 +664,15 @@ def build_water_level_payload(
         })
 
     latest = series[-1]
+    member_count = (
+        member_count_override
+        if member_count_override is not None
+        else len(records[-1].get("etfs") or basket["etfs"])
+    )
     summary = {
         "basket_id": basket["id"],
         "label": basket.get("short_name", basket["index_name"]),
-        "member_count": len(basket["etfs"]),
+        "member_count": member_count,
         "trading_days": len(series),
         "current_shares": latest["standardized_shares"],
         "current_date": latest["date"],
@@ -533,7 +719,6 @@ def validate_dataset(payload: dict[str, Any]) -> None:
             if etf.get("shares", -1) < 0 or not math.isfinite(etf.get("net_flow", math.nan)):
                 raise ValueError(f"{d} ETF {etf.get('code')} 数值异常: {etf}")
 
-    # 校验筹码水位序列与元数据
     wl_series = payload.get("water_level_series")
     summary = payload.get("summary")
     if not isinstance(wl_series, list) or len(wl_series) != len(records):
@@ -556,16 +741,18 @@ def update_basket(
     mode: str,
     days: int,
     dry_run: bool,
+    catalog_cache: list[dict[str, str]] | None = None,
 ) -> bool:
     basket = cfg["baskets"][basket_id]
     anomaly_cfg = cfg.get("anomaly_protection", {})
     output_path = ROOT / basket["output_file"]
-    etf_defs: list[dict[str, Any]] = basket["etfs"]
+
+    etf_defs, auto_added = discover_and_merge_etfs(cfg, basket, catalog_cache=catalog_cache)
     sh_codes = {e["code"] for e in etf_defs if e["exchange"] == "SH"}
     sz_codes = {e["code"] for e in etf_defs if e["exchange"] == "SZ"}
+    anchor_codes = set(basket.get("anchor_codes") or [etf_defs[0]["code"]])
 
     existing_records: dict[str, dict[str, Any]] = {}
-    is_existing_sample = False
     if mode == "incremental" and output_path.exists():
         with output_path.open("r", encoding="utf-8") as f:
             old_payload = json.load(f)
@@ -574,22 +761,21 @@ def update_basket(
             for rec in old_payload.get("records", []):
                 existing_records[rec["date"]] = rec
             logger.info(
-                "已加载现有历史数据 %d 条（最新日期：%s）",
+                "[%s] 已加载现有历史数据 %d 条（最新日期：%s）",
+                basket_id,
                 len(existing_records),
                 max(existing_records.keys()) if existing_records else "无",
             )
         else:
-            logger.info("检测到现有文件为仿真测试数据，将自动切换为全量拉取真实历史数据。")
+            logger.info("[%s] 检测到现有文件为仿真数据，自动切换为全量拉取真实历史数据。", basket_id)
             mode = "full"
 
     today_bjt = datetime.now(BJT).date()
     end_str = today_bjt.isoformat()
     if mode == "full" or not existing_records:
-        # 约 1.5 倍自然日覆盖目标交易日数
-        start_str = (today_bjt - timedelta(days=int(days * 1.6) + 20)).isoformat()
+        start_str = (today_bjt - timedelta(days=int(days * 1.6) + 25)).isoformat()
     else:
         latest_existing = max(existing_records.keys())
-        # 向前多回看 5 个自然日，防止交易所延迟补发或修正份额
         start_str = (date.fromisoformat(latest_existing) - timedelta(days=5)).isoformat()
 
     trade_dates = get_trading_calendar(start_str, end_str)
@@ -597,38 +783,54 @@ def update_basket(
         trade_dates = trade_dates[-days:]
 
     if not trade_dates:
-        logger.info("区间 %s ~ %s 内无交易日（可能为周末或节假日），跳过更新。", start_str, end_str)
+        logger.info("[%s] 区间 %s ~ %s 内无交易日，跳过。", basket_id, start_str, end_str)
         return False
 
     fetch_start = trade_dates[0]
     fetch_end = trade_dates[-1]
-    logger.info("开始抓取 [%s] 行情数据：%s ~ %s（共 %d 个交易日）", basket_id, fetch_start, fetch_end, len(trade_dates))
+    logger.info(
+        "[%s] 开始抓取行情：%s ~ %s（%d 个交易日，全市场 %d 只 ETF）",
+        basket_id,
+        fetch_start,
+        fetch_end,
+        len(trade_dates),
+        len(etf_defs),
+    )
 
     index_map = fetch_index_ohlcv(
         basket["index_code"], basket["index_secid"], fetch_start, fetch_end
     )
     etf_price_maps: dict[str, dict[str, dict[str, float]]] = {}
     for etf in etf_defs:
-        etf_price_maps[etf["code"]] = fetch_etf_ohlcv(
-            etf["code"], etf["secid"], fetch_start, fetch_end
-        )
+        try:
+            etf_price_maps[etf["code"]] = fetch_etf_ohlcv(
+                etf["code"], etf["secid"], fetch_start, fetch_end
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[%s] ETF %s 行情拉取失败（可能已退市或尚未上市）：%s", basket_id, etf["code"], exc)
+            etf_price_maps[etf["code"]] = {}
 
-    # 筛选确实有指数行情的交易日（自动跳过尚未收盘/非交易日）
     valid_dates = [d for d in trade_dates if d in index_map]
     if not valid_dates:
-        logger.info("尚无新交易日收盘行情（可能为节假日或盘中），退出。")
+        logger.info("[%s] 尚无新交易日收盘行情，退出。", basket_id)
         return False
 
-    # 确定需要抓取份额的日期列表
     dates_to_fetch_shares = [
         d for d in valid_dates if d not in existing_records or d == valid_dates[-1]
     ]
     if not dates_to_fetch_shares:
-        logger.info("数据已是最新（%s），无需更新。", valid_dates[-1])
+        logger.info("[%s] 数据已是最新（%s），无需更新。", basket_id, valid_dates[-1])
         return False
 
-    logger.info("正在从交易所接口抓取 %d 个交易日的 ETF 总份额...", len(dates_to_fetch_shares))
+    logger.info("[%s] 正在从交易所批量抓取 %d 个交易日的全量 ETF 份额...", basket_id, len(dates_to_fetch_shares))
     shares_by_date: dict[str, dict[str, float]] = {}
+    latest_valid_date = valid_dates[-1]
+    prev_active_count = (
+        len(existing_records[max(existing_records.keys())]["etfs"])
+        if existing_records
+        else 0
+    )
+
     for idx_i, d in enumerate(dates_to_fetch_shares, start=1):
         day_shares: dict[str, float] = {}
         try:
@@ -637,32 +839,39 @@ def update_basket(
             if sz_codes:
                 day_shares.update(fetch_szse_etf_shares_by_date(d, sz_codes))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("日期 %s 抓取交易所份额失败，跳过该日：%s", d, exc)
+            logger.warning("[%s] 日期 %s 抓取交易所份额失败，跳过该日：%s", basket_id, d, exc)
             continue
 
-        missing = [e["code"] for e in etf_defs if e["code"] not in day_shares]
-        if missing:
-            logger.warning(
-                "日期 %s 份额尚未披露完整（缺失 %s，可能交易所盘后延迟），暂不写入该日。",
-                d,
-                ",".join(missing),
-            )
+        # 校验核心锚点 ETF（保证上交所/深交所当日份额已披露，而不因尚未上市的新基金丢弃历史日）
+        anchor_hit = [c for c in anchor_codes if c in day_shares]
+        if not anchor_hit:
+            logger.warning("[%s] 日期 %s 锚点 ETF 份额未披露，跳过该日。", basket_id, d)
             continue
+
+        # 最新交易日盘后延迟披露保护：若覆盖率低于前一日活跃数的 90%，暂不写入等次日 08:30 补齐
+        if d == latest_valid_date and prev_active_count > 0:
+            if len(day_shares) < int(prev_active_count * 0.9):
+                logger.warning(
+                    "[%s] 最新日期 %s 仅披露 %d/%d 只活跃 ETF（盘后延迟），留待次日 08:30 补齐。",
+                    basket_id,
+                    d,
+                    len(day_shares),
+                    prev_active_count,
+                )
+                continue
 
         shares_by_date[d] = day_shares
-        if idx_i % 20 == 0 or idx_i == len(dates_to_fetch_shares):
-            logger.info("份额抓取进度：%d / %d（最新完成 %s）", idx_i, len(dates_to_fetch_shares), d)
-        # 温和限速，避免触发交易所反爬
-        time.sleep(0.15)
+        if idx_i % 25 == 0 or idx_i == len(dates_to_fetch_shares):
+            logger.info("[%s] 份额抓取进度：%d / %d（最新 %s，活跃 %d 只）", basket_id, idx_i, len(dates_to_fetch_shares), d, len(day_shares))
+        time.sleep(0.12)
 
     if not shares_by_date:
-        logger.info("未获取到新的完整盘后份额数据，保留现有文件不变。")
+        logger.info("[%s] 未获取到新的完整盘后份额数据，保留现有文件不变。", basket_id)
         return False
 
-    # 合并历史与新抓取数据，按日期升序重算每日份额变动与净流入
     all_dates = sorted(set(existing_records.keys()) | set(shares_by_date.keys()))
     merged_records: list[dict[str, Any]] = []
-    prev_etf_state: dict[str, tuple[float, float]] = {}  # code -> (prev_shares, prev_close)
+    prev_etf_state: dict[str, tuple[float, float]] = {}
 
     for d in all_dates:
         if d in shares_by_date and d in index_map:
@@ -674,10 +883,15 @@ def update_basket(
 
             for etf in etf_defs:
                 code = etf["code"]
+                # 历史日期若该 ETF 尚未上市（当日无份额数据），自然跳过，避免统计偏差
+                if code not in day_shares:
+                    continue
+
                 price_bar = etf_price_maps.get(code, {}).get(d)
                 if not price_bar:
-                    # 若单只 ETF 当日停牌无成交，沿用前一交易日收盘价
                     prev_close_fallback = prev_etf_state.get(code, (0.0, 0.0))[1]
+                    if prev_close_fallback <= 0:
+                        continue
                     cur_close = prev_close_fallback
                 else:
                     cur_close = price_bar["close"]
@@ -702,6 +916,9 @@ def update_basket(
                     has_anomaly = True
                 prev_etf_state[code] = (cur_shares, cur_close)
 
+            if not etf_rows:
+                continue
+
             merged_records.append({
                 "date": d,
                 "index": {
@@ -722,14 +939,20 @@ def update_basket(
             for etf_row in rec["etfs"]:
                 prev_etf_state[etf_row["code"]] = (etf_row["shares"], etf_row["close"])
 
+    if not merged_records:
+        logger.warning("[%s] 合并后无有效记录，放弃写入。", basket_id)
+        return False
+
     base_date_config = cfg.get("water_level", {}).get("base_date", "2023-10-23")
     wl_summary, wl_series = build_water_level_payload(
         records=merged_records,
         basket=basket,
         base_date_config=base_date_config,
+        member_count_override=len(merged_records[-1]["etfs"]),
     )
 
     now_bjt = datetime.now(BJT).isoformat(timespec="seconds")
+    active_latest_codes = {e["code"] for e in merged_records[-1]["etfs"]}
     payload = {
         "meta": {
             "basket_id": basket["id"],
@@ -740,6 +963,7 @@ def update_basket(
             "latest_date": merged_records[-1]["date"],
             "is_sample_data": False,
             "trading_days": len(merged_records),
+            "auto_discovered_count": auto_added,
             "etfs": [
                 {
                     "code": e["code"],
@@ -748,6 +972,7 @@ def update_basket(
                     "exchange": e["exchange"],
                 }
                 for e in etf_defs
+                if e["code"] in active_latest_codes
             ],
         },
         "summary": wl_summary,
@@ -757,23 +982,26 @@ def update_basket(
 
     validate_dataset(payload)
     logger.info(
-        "校验通过！共 %d 个交易日，最新日期 %s，当日净流入 %+.2f 亿元。",
+        "[%s] 校验通过！共 %d 个交易日，最新 %s，活跃 %d 只 ETF，净流入 %+.2f 亿，水位 %.1f%%。",
+        basket_id,
         len(merged_records),
         merged_records[-1]["date"],
+        len(merged_records[-1]["etfs"]),
         merged_records[-1]["total_net_flow"],
+        wl_summary["current_water_level"],
     )
 
     if dry_run:
-        logger.info("--dry-run 模式：跳过文件写入。")
+        logger.info("[%s] --dry-run 模式：跳过文件写入。", basket_id)
         return True
 
     atomic_write_json(output_path, payload)
-    logger.info("已写入静态数据文件 -> %s", output_path)
+    logger.info("[%s] 已写入静态数据文件 -> %s", basket_id, output_path)
     return True
 
 
 def run_self_check(cfg: dict[str, Any], basket_id: str) -> None:
-    """校验现有 JSON 数据文件并自检异常值保护公式。"""
+    """校验现有 JSON 数据文件并自检异常值保护与自动发现规则。"""
     basket = cfg["baskets"][basket_id]
     output_path = ROOT / basket["output_file"]
     if not output_path.exists():
@@ -783,14 +1011,14 @@ def run_self_check(cfg: dict[str, Any], basket_id: str) -> None:
         payload = json.load(f)
     validate_dataset(payload)
     logger.info(
-        "现有文件校验通过：%s（共 %d 个交易日，区间 %s ~ %s）",
+        "现有文件校验通过：%s（共 %d 日，%d 只成分ETF，区间 %s ~ %s）",
         output_path.name,
         len(payload["records"]),
+        len(payload["meta"]["etfs"]),
         payload["records"][0]["date"],
         payload["records"][-1]["date"],
     )
 
-    # 自检异常值保护：模拟份额翻倍 (+100%) + 价格腰斩 (-50%) 的 1 拆 2 基金拆分
     res = compute_etf_daily_flow(
         code="510310",
         name="易方达沪深300ETF",
@@ -803,45 +1031,31 @@ def run_self_check(cfg: dict[str, Any], basket_id: str) -> None:
         anomaly_cfg=cfg.get("anomaly_protection", {}),
     )
     assert res["anomaly"] is True, "异常保护未能识别 1 拆 2 基金拆分"
-    assert abs(res["net_flow"]) < 0.01, f"异常平滑失败，净流入应接近 0，实际为 {res['net_flow']}"
-    logger.info("异常值保护自检通过：成功识别基金拆分并平滑剔除假天量柱。")
+    assert abs(res["net_flow"]) < 0.01, f"异常平滑失败: {res['net_flow']}"
+
+    # 校验自动发现纯净度规则（沪深300增强/创业板50 必须被排除）
+    assert not match_etf_to_basket(
+        code="561300",
+        name="国泰沪深300增强策略ETF",
+        tracked_index_text="000300",
+        basket=cfg["baskets"]["hs300"],
+    ), "增强策略ETF应被排除"
+    assert not match_etf_to_basket(
+        code="159949",
+        name="华安创业板50ETF",
+        tracked_index_text="399673",
+        basket=cfg["baskets"]["cyb"],
+    ), "创业板50ETF应被排除出创业板指"
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="沪深300国家队ETF资金流向自动抓取脚本")
-    parser.add_argument(
-        "--mode",
-        choices=["incremental", "full"],
-        default="incremental",
-        help="更新模式：incremental（增量，默认）或 full（全量回溯）",
-    )
-    parser.add_argument(
-        "--days",
-        type=int,
-        default=300,
-        help="full 模式下回溯的交易日数量（默认 300，建议 >= 260 以完整展示 MA250）",
-    )
-    parser.add_argument(
-        "--basket",
-        type=str,
-        default=None,
-        help="仅处理指定篮子 ID（如 hs300/kc50/cyb/a500）；不传则自动处理所有 enabled=true 的篮子",
-    )
-    parser.add_argument(
-        "--all",
-        action="store_true",
-        help="显式处理 config/etf_basket.json 中所有 enabled=true 的篮子（默认行为）",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="试运行模式，抓取并校验但不覆盖写入 JSON 文件",
-    )
-    parser.add_argument(
-        "--validate-only",
-        action="store_true",
-        help="仅校验当前 JSON 文件与异常值保护逻辑，不发起网络请求",
-    )
+    parser = argparse.ArgumentParser(description="全市场宽基ETF资金流向与筹码水位自动抓取脚本")
+    parser.add_argument("--mode", choices=["incremental", "full"], default="incremental")
+    parser.add_argument("--days", type=int, default=800)
+    parser.add_argument("--basket", type=str, default=None)
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -853,13 +1067,26 @@ def main() -> int:
         target_ids = [args.basket]
     else:
         target_ids = [bid for bid, b in baskets_cfg.items() if b.get("enabled")]
-        if not target_ids:
-            target_ids = [cfg.get("default_basket", "hs300")]
 
     if args.validate_only:
         for bid in target_ids:
             run_self_check(cfg, bid)
+        logger.info("全部 %d 个篮子校验与规则自检通过！", len(target_ids))
         return 0
+
+    # 一次拉取上交所+深交所全量在市 ETF 目录，供所有篮子复用
+    catalog_cache: list[dict[str, str]] | None = None
+    if cfg.get("auto_discover_official_etfs", True):
+        catalog_cache = []
+        try:
+            catalog_cache.extend(fetch_official_sse_etf_catalog())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("上交所官网目录拉取失败：%s", exc)
+        try:
+            catalog_cache.extend(fetch_official_szse_etf_catalog())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("深交所官网目录拉取失败：%s", exc)
+        logger.info("已获取沪深两市官网 ETF 目录共 %d 只。", len(catalog_cache))
 
     any_failed = False
     for bid in target_ids:
@@ -870,6 +1097,7 @@ def main() -> int:
                 mode=args.mode,
                 days=args.days,
                 dry_run=args.dry_run,
+                catalog_cache=catalog_cache,
             )
         except Exception as exc:  # noqa: BLE001
             any_failed = True

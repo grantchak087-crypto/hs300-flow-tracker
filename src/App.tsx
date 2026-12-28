@@ -374,13 +374,13 @@ export const App: React.FC = () => {
               <footer className="panel-card methodology-card">
                 <div className="methodology-title">口径与异常保护说明</div>
                 <p>
-                  · 计算公式：单只 ETF 每日净流入（亿元）=（当日总份额 − 上一交易日总份额，万份）× 当日收盘价 / 10000；当前篮子（{activeBasket.label}）为 {etfCodesText} 之和。
+                  · 全市场覆盖：当前篮子（{activeBasket.label}）共统计 {dataset.meta.etfs.length} 只跟踪 ETF（{etfCodesText.length > 48 ? `${etfCodesText.slice(0, 48)} 等` : etfCodesText}），且每次自动更新均会从上交所/深交所官网自动发现新上市跟踪基金，避免漏统计偏差。
                 </p>
                 <p>
-                  · 异常保护：若单日份额变动超过 ±40% 且价格出现反向折算（基金拆分/合并），系统自动标记并按总规模变动平滑处理，避免假天量柱失真。
+                  · 计算公式：单只 ETF 每日净流入（亿元）=（当日总份额 − 上一交易日总份额，万份）× 当日收盘价 / 10000；新上市首日不计入假流入。
                 </p>
                 <p>
-                  · 更新机制：GitHub Actions 每个交易日北京时间 21:00 与次日 08:30 自动抓取交易所盘后份额，同步更新 7 大宽基指数静态 JSON。
+                  · 异常保护：若单日份额变动超过 ±40% 且价格反向折算（基金拆分/合并），自动标记并按总规模变动平滑处理。
                 </p>
               </footer>
             </>

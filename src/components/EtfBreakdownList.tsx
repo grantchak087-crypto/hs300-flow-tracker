@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { AggregatedBar, PeriodKey } from '../types/flow';
 import {
   formatShareChangeWan,
@@ -11,12 +12,19 @@ interface EtfBreakdownListProps {
   period: PeriodKey;
 }
 
+const DEFAULT_VISIBLE_COUNT = 8;
+
 export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({ bar, period }) => {
+  const [expanded, setExpanded] = useState(false);
+
   if (!bar) return null;
 
   const sortedEtfs = [...bar.etfs].sort(
     (a, b) => Math.abs(b.net_flow) - Math.abs(a.net_flow)
   );
+  const hasMore = sortedEtfs.length > DEFAULT_VISIBLE_COUNT;
+  const visibleEtfs = expanded ? sortedEtfs : sortedEtfs.slice(0, DEFAULT_VISIBLE_COUNT);
+
   const maxAbsFlow = Math.max(
     0.01,
     ...sortedEtfs.map((item) => Math.abs(item.net_flow))
@@ -32,7 +40,7 @@ export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({ bar, period 
     <section className="panel-card" aria-label="篮子成分ETF资金流向拆解" id="etf-breakdown-section">
       <div className="section-header">
         <div className="section-title-group">
-          <h2 className="section-title">成分 ETF 拆解</h2>
+          <h2 className="section-title">全市场成分 ETF 拆解（{sortedEtfs.length}只）</h2>
           <span className="section-date mono">{periodSuffix}</span>
         </div>
         <span
@@ -61,7 +69,7 @@ export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({ bar, period 
       </div>
 
       <div role="list">
-        {sortedEtfs.map((etf) => {
+        {visibleEtfs.map((etf) => {
           const isUp = etf.net_flow >= 0;
           const colorClass =
             etf.net_flow > 0.0001
@@ -108,6 +116,27 @@ export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({ bar, period 
           );
         })}
       </div>
+
+      {hasMore && (
+        <button
+          id="btn-etf-expand"
+          type="button"
+          className="etf-expand-btn"
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? (
+            <>
+              <span>收起成分列表</span>
+              <ChevronUp size={14} />
+            </>
+          ) : (
+            <>
+              <span>展开全部 {sortedEtfs.length} 只成分 ETF</span>
+              <ChevronDown size={14} />
+            </>
+          )}
+        </button>
+      )}
     </section>
   );
 };

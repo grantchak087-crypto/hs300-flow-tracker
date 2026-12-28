@@ -190,12 +190,35 @@ def generate_for_basket(
     split_etf_code = profile.get("split_etf_code")
 
     etf_state = {}
-    for code, st in profile["etfs"].items():
+    defined_etfs = profile["etfs"]
+    # 为配置中的全部 ETF 分配贴近真实市占率（头部集中 + 中小尾部分布）的初始份额与权重
+    raw_weights: dict[str, float] = {}
+    for rank, etf in enumerate(etf_defs):
+        code = etf["code"]
+        if code in defined_etfs:
+            raw_weights[code] = float(defined_etfs[code]["weight"])
+        else:
+            raw_weights[code] = max(0.008, 0.045 / (1.0 + 0.35 * rank))
+    total_w = sum(raw_weights.values()) or 1.0
+
+    default_ratio = next(iter(defined_etfs.values()))["ratio"]
+    default_base_shares = next(iter(defined_etfs.values()))["shares"]
+
+    for rank, etf in enumerate(etf_defs):
+        code = etf["code"]
+        norm_w = raw_weights[code] / total_w
+        if code in defined_etfs:
+            st = defined_etfs[code]
+            init_shares = float(st["shares"])
+            ratio = float(st["ratio"])
+        else:
+            init_shares = round(default_base_shares * max(0.02, norm_w * 2.2), 2)
+            ratio = default_ratio * rng.uniform(0.85, 1.15)
         etf_state[code] = {
-            "init_shares": float(st["shares"]),
-            "shares": float(st["shares"]),
-            "ratio": float(st["ratio"]),
-            "weight": float(st["weight"]),
+            "init_shares": init_shares,
+            "shares": init_shares,
+            "ratio": ratio,
+            "weight": norm_w,
             "split_factor": 1.0,
         }
 

@@ -1,6 +1,7 @@
 {
-  "version": "1.2.0",
+  "version": "2.0.0",
   "default_basket": "hs300",
+  "auto_discover_official_etfs": true,
   "anomaly_protection": {
     "share_change_pct_threshold": 0.4,
     "price_inverse_pct_threshold": 0.2,
@@ -9,272 +10,224 @@
   "water_level": {
     "base_date": "2023-10-23",
     "featured_single_etfs": [
-      {
-        "code": "510300",
-        "basket_id": "hs300",
-        "label": "沪深300ETF华泰柏瑞"
-      },
-      {
-        "code": "510310",
-        "basket_id": "hs300",
-        "label": "沪深300ETF易方达"
-      },
-      {
-        "code": "510330",
-        "basket_id": "hs300",
-        "label": "沪深300ETF华夏"
-      },
-      {
-        "code": "510050",
-        "basket_id": "sz50",
-        "label": "上证50ETF华夏"
-      }
+      { "code": "510300", "basket_id": "hs300", "label": "沪深300ETF华泰柏瑞" },
+      { "code": "510310", "basket_id": "hs300", "label": "沪深300ETF易方达" },
+      { "code": "510330", "basket_id": "hs300", "label": "沪深300ETF华夏" },
+      { "code": "510050", "basket_id": "sz50", "label": "上证50ETF华夏" }
     ]
   },
   "baskets": {
     "hs300": {
       "id": "hs300",
-      "name": "沪深300核心ETF篮子",
+      "name": "沪深300全市场ETF篮子",
       "short_name": "沪深300",
       "index_code": "000300",
       "index_secid": "1.000300",
       "index_name": "沪深300",
       "output_file": "public/data/hs300_flow.json",
       "enabled": true,
+      "anchor_codes": ["510300", "159919"],
+      "tracking_rules": {
+        "index_codes": ["000300", "399300"],
+        "include_keywords": ["沪深300"],
+        "exclude_keywords": [
+          "增强", "红利", "价值", "成长", "ESG", "医药", "消费", "金融",
+          "地产", "信息", "科技", "质量", "低波", "等权", "非银", "银行",
+          "周期", "工业", "能源", "材料", "自由现金流", "指增", "策略"
+        ]
+      },
       "etfs": [
-        {
-          "code": "510300",
-          "name": "华泰柏瑞沪深300ETF",
-          "short_name": "华泰柏瑞",
-          "exchange": "SH",
-          "secid": "1.510300"
-        },
-        {
-          "code": "510310",
-          "name": "易方达沪深300ETF",
-          "short_name": "易方达",
-          "exchange": "SH",
-          "secid": "1.510310"
-        },
-        {
-          "code": "510330",
-          "name": "华夏沪深300ETF",
-          "short_name": "华夏",
-          "exchange": "SH",
-          "secid": "1.510330"
-        },
-        {
-          "code": "159919",
-          "name": "嘉实沪深300ETF",
-          "short_name": "嘉实",
-          "exchange": "SZ",
-          "secid": "0.159919"
-        }
+        { "code": "510300", "name": "华泰柏瑞沪深300ETF", "short_name": "华泰柏瑞", "exchange": "SH", "secid": "1.510300" },
+        { "code": "510310", "name": "易方达沪深300ETF", "short_name": "易方达", "exchange": "SH", "secid": "1.510310" },
+        { "code": "510330", "name": "华夏沪深300ETF", "short_name": "华夏", "exchange": "SH", "secid": "1.510330" },
+        { "code": "159919", "name": "嘉实沪深300ETF", "short_name": "嘉实", "exchange": "SZ", "secid": "0.159919" },
+        { "code": "510360", "name": "广发沪深300ETF", "short_name": "广发", "exchange": "SH", "secid": "1.510360" },
+        { "code": "510350", "name": "工银沪深300ETF", "short_name": "工银", "exchange": "SH", "secid": "1.510350" },
+        { "code": "515330", "name": "天弘沪深300ETF", "short_name": "天弘", "exchange": "SH", "secid": "1.515330" },
+        { "code": "515390", "name": "华安沪深300ETF", "short_name": "华安", "exchange": "SH", "secid": "1.515390" },
+        { "code": "515310", "name": "汇添富沪深300ETF", "short_name": "汇添富", "exchange": "SH", "secid": "1.515310" },
+        { "code": "510390", "name": "平安沪深300ETF", "short_name": "平安", "exchange": "SH", "secid": "1.510390" },
+        { "code": "159925", "name": "南方沪深300ETF", "short_name": "南方", "exchange": "SZ", "secid": "0.159925" },
+        { "code": "159673", "name": "鹏华沪深300ETF", "short_name": "鹏华", "exchange": "SZ", "secid": "0.159673" },
+        { "code": "515380", "name": "泰康沪深300ETF", "short_name": "泰康", "exchange": "SH", "secid": "1.515380" },
+        { "code": "515350", "name": "民生加银沪深300ETF", "short_name": "民生加银", "exchange": "SH", "secid": "1.515350" },
+        { "code": "510320", "name": "中金沪深300ETF", "short_name": "中金", "exchange": "SH", "secid": "1.510320" },
+        { "code": "510370", "name": "兴业沪深300ETF", "short_name": "兴业", "exchange": "SH", "secid": "1.510370" },
+        { "code": "510380", "name": "国寿安保沪深300ETF", "short_name": "国寿安保", "exchange": "SH", "secid": "1.510380" },
+        { "code": "159330", "name": "沪深300ETF基金", "short_name": "300基金", "exchange": "SZ", "secid": "0.159330" }
       ]
     },
     "sz50": {
       "id": "sz50",
-      "name": "上证50核心ETF篮子",
+      "name": "上证50全市场ETF篮子",
       "short_name": "上证50",
       "index_code": "000016",
       "index_secid": "1.000016",
       "index_name": "上证50",
       "output_file": "public/data/sz50_flow.json",
       "enabled": true,
+      "anchor_codes": ["510050"],
+      "tracking_rules": {
+        "index_codes": ["000016"],
+        "include_keywords": ["上证50"],
+        "exclude_keywords": ["增强", "红利", "价值", "成长", "等权", "策略", "指增", "ESG"]
+      },
       "etfs": [
-        {
-          "code": "510050",
-          "name": "华夏上证50ETF",
-          "short_name": "华夏50",
-          "exchange": "SH",
-          "secid": "1.510050"
-        },
-        {
-          "code": "510100",
-          "name": "易方达上证50ETF",
-          "short_name": "易方达50",
-          "exchange": "SH",
-          "secid": "1.510100"
-        }
+        { "code": "510050", "name": "华夏上证50ETF", "short_name": "华夏50", "exchange": "SH", "secid": "1.510050" },
+        { "code": "510100", "name": "易方达上证50ETF", "short_name": "易方达50", "exchange": "SH", "secid": "1.510100" },
+        { "code": "510710", "name": "博时上证50ETF", "short_name": "博时50", "exchange": "SH", "secid": "1.510710" },
+        { "code": "510850", "name": "工银上证50ETF", "short_name": "工银50", "exchange": "SH", "secid": "1.510850" },
+        { "code": "510800", "name": "建信上证50ETF", "short_name": "建信50", "exchange": "SH", "secid": "1.510800" },
+        { "code": "510600", "name": "申万菱信上证50ETF", "short_name": "申万50", "exchange": "SH", "secid": "1.510600" },
+        { "code": "510680", "name": "万家上证50ETF", "short_name": "万家50", "exchange": "SH", "secid": "1.510680" },
+        { "code": "510950", "name": "广发上证50ETF", "short_name": "广发50", "exchange": "SH", "secid": "1.510950" },
+        { "code": "530000", "name": "天弘上证50ETF", "short_name": "天弘50", "exchange": "SH", "secid": "1.530000" },
+        { "code": "530050", "name": "东财上证50ETF", "short_name": "东财50", "exchange": "SH", "secid": "1.530050" }
       ]
     },
     "zz500": {
       "id": "zz500",
-      "name": "中证500核心ETF篮子",
+      "name": "中证500全市场ETF篮子",
       "short_name": "中证500",
       "index_code": "000905",
       "index_secid": "1.000905",
       "index_name": "中证500",
       "output_file": "public/data/zz500_flow.json",
       "enabled": true,
+      "anchor_codes": ["510500", "159922"],
+      "tracking_rules": {
+        "index_codes": ["000905", "399905"],
+        "include_keywords": ["中证500"],
+        "exclude_keywords": [
+          "增强", "红利", "价值", "成长", "质量", "低波", "ESG", "医药",
+          "信息", "工业", "原材料", "等权", "策略", "指增", "A500"
+        ]
+      },
       "etfs": [
-        {
-          "code": "510500",
-          "name": "南方中证500ETF",
-          "short_name": "南方500",
-          "exchange": "SH",
-          "secid": "1.510500"
-        },
-        {
-          "code": "512500",
-          "name": "华夏中证500ETF",
-          "short_name": "华夏500",
-          "exchange": "SH",
-          "secid": "1.512500"
-        }
+        { "code": "510500", "name": "南方中证500ETF", "short_name": "南方500", "exchange": "SH", "secid": "1.510500" },
+        { "code": "512500", "name": "华夏中证500ETF", "short_name": "华夏500", "exchange": "SH", "secid": "1.512500" },
+        { "code": "159922", "name": "嘉实中证500ETF", "short_name": "嘉实500", "exchange": "SZ", "secid": "0.159922" },
+        { "code": "510510", "name": "广发中证500ETF", "short_name": "广发500", "exchange": "SH", "secid": "1.510510" },
+        { "code": "510580", "name": "易方达中证500ETF", "short_name": "易方达500", "exchange": "SH", "secid": "1.510580" },
+        { "code": "510590", "name": "平安中证500ETF", "short_name": "平安500", "exchange": "SH", "secid": "1.510590" },
+        { "code": "512510", "name": "华泰柏瑞中证500ETF", "short_name": "华泰500", "exchange": "SH", "secid": "1.512510" },
+        { "code": "159935", "name": "景顺长城中证500ETF", "short_name": "景顺500", "exchange": "SZ", "secid": "0.159935" },
+        { "code": "510560", "name": "国寿安保中证500ETF", "short_name": "国寿500", "exchange": "SH", "secid": "1.510560" },
+        { "code": "510530", "name": "工银中证500ETF", "short_name": "工银500", "exchange": "SH", "secid": "1.510530" }
       ]
     },
     "zz1000": {
       "id": "zz1000",
-      "name": "中证1000核心ETF篮子",
+      "name": "中证1000全市场ETF篮子",
       "short_name": "中证1000",
       "index_code": "000852",
       "index_secid": "1.000852",
       "index_name": "中证1000",
       "output_file": "public/data/zz1000_flow.json",
       "enabled": true,
+      "anchor_codes": ["512100", "159845"],
+      "tracking_rules": {
+        "index_codes": ["000852"],
+        "include_keywords": ["中证1000"],
+        "exclude_keywords": ["增强", "红利", "价值", "成长", "策略", "指增", "ESG", "低波"]
+      },
       "etfs": [
-        {
-          "code": "512100",
-          "name": "南方中证1000ETF",
-          "short_name": "南方1000",
-          "exchange": "SH",
-          "secid": "1.512100"
-        },
-        {
-          "code": "159845",
-          "name": "华夏中证1000ETF",
-          "short_name": "华夏1000",
-          "exchange": "SZ",
-          "secid": "0.159845"
-        },
-        {
-          "code": "560010",
-          "name": "广发中证1000ETF",
-          "short_name": "广发1000",
-          "exchange": "SH",
-          "secid": "1.560010"
-        }
+        { "code": "512100", "name": "南方中证1000ETF", "short_name": "南方1000", "exchange": "SH", "secid": "1.512100" },
+        { "code": "159845", "name": "华夏中证1000ETF", "short_name": "华夏1000", "exchange": "SZ", "secid": "0.159845" },
+        { "code": "560010", "name": "广发中证1000ETF", "short_name": "广发1000", "exchange": "SH", "secid": "1.560010" },
+        { "code": "159629", "name": "富国中证1000ETF", "short_name": "富国1000", "exchange": "SZ", "secid": "0.159629" },
+        { "code": "159633", "name": "易方达中证1000ETF", "short_name": "易方达1000", "exchange": "SZ", "secid": "0.159633" },
+        { "code": "516300", "name": "华泰柏瑞中证1000ETF", "short_name": "华泰1000", "exchange": "SH", "secid": "1.516300" },
+        { "code": "561590", "name": "华安中证1000ETF", "short_name": "华安1000", "exchange": "SH", "secid": "1.561590" },
+        { "code": "159677", "name": "银华中证1000ETF", "short_name": "银华1000", "exchange": "SZ", "secid": "0.159677" },
+        { "code": "561280", "name": "工银中证1000ETF", "short_name": "工银1000", "exchange": "SH", "secid": "1.561280" }
       ]
     },
     "a500": {
       "id": "a500",
-      "name": "中证A500核心ETF篮子",
+      "name": "中证A500全市场ETF篮子",
       "short_name": "中证A500",
       "index_code": "000510",
       "index_secid": "1.000510",
       "index_name": "中证A500",
       "output_file": "public/data/a500_flow.json",
       "enabled": true,
+      "anchor_codes": ["159338", "512050"],
+      "tracking_rules": {
+        "index_codes": ["000510"],
+        "include_keywords": ["中证A500", "A500"],
+        "exclude_keywords": ["增强", "红利", "策略", "指增", "自由现金流", "红利低波"]
+      },
       "etfs": [
-        {
-          "code": "512050",
-          "name": "华夏A500ETF",
-          "short_name": "华夏A500",
-          "exchange": "SH",
-          "secid": "1.512050"
-        },
-        {
-          "code": "159338",
-          "name": "国泰中证A500ETF",
-          "short_name": "国泰A500",
-          "exchange": "SZ",
-          "secid": "0.159338"
-        },
-        {
-          "code": "560510",
-          "name": "泰康中证A500ETF",
-          "short_name": "泰康A500",
-          "exchange": "SH",
-          "secid": "1.560510"
-        },
-        {
-          "code": "159339",
-          "name": "景顺长城中证A500ETF",
-          "short_name": "景顺A500",
-          "exchange": "SZ",
-          "secid": "0.159339"
-        }
+        { "code": "159338", "name": "国泰中证A500ETF", "short_name": "国泰A500", "exchange": "SZ", "secid": "0.159338" },
+        { "code": "512050", "name": "华夏中证A500ETF", "short_name": "华夏A500", "exchange": "SH", "secid": "1.512050" },
+        { "code": "159352", "name": "南方中证A500ETF", "short_name": "南方A500", "exchange": "SZ", "secid": "0.159352" },
+        { "code": "159361", "name": "易方达中证A500ETF", "short_name": "易方达A500", "exchange": "SZ", "secid": "0.159361" },
+        { "code": "563360", "name": "华泰柏瑞中证A500ETF", "short_name": "华泰A500", "exchange": "SH", "secid": "1.563360" },
+        { "code": "159351", "name": "嘉实中证A500ETF", "short_name": "嘉实A500", "exchange": "SZ", "secid": "0.159351" },
+        { "code": "159353", "name": "景顺长城中证A500ETF", "short_name": "景顺A500", "exchange": "SZ", "secid": "0.159353" },
+        { "code": "159339", "name": "银华中证A500ETF", "short_name": "银华A500", "exchange": "SZ", "secid": "0.159339" },
+        { "code": "560510", "name": "泰康中证A500ETF", "short_name": "泰康A500", "exchange": "SH", "secid": "1.560510" },
+        { "code": "563800", "name": "广发中证A500ETF", "short_name": "广发A500", "exchange": "SH", "secid": "1.563800" },
+        { "code": "512080", "name": "中金中证A500ETF", "short_name": "中金A500", "exchange": "SH", "secid": "1.512080" },
+        { "code": "563220", "name": "富国中证A500ETF", "short_name": "富国A500", "exchange": "SH", "secid": "1.563220" },
+        { "code": "159359", "name": "华安中证A500ETF", "short_name": "华安A500", "exchange": "SZ", "secid": "0.159359" }
       ]
     },
     "kc50": {
       "id": "kc50",
-      "name": "科创50核心ETF篮子",
+      "name": "科创50全市场ETF篮子",
       "short_name": "科创50",
       "index_code": "000688",
       "index_secid": "1.000688",
       "index_name": "科创50",
       "output_file": "public/data/kc50_flow.json",
       "enabled": true,
+      "anchor_codes": ["588000", "588080"],
+      "tracking_rules": {
+        "index_codes": ["000688"],
+        "include_keywords": ["科创50", "科创板50"],
+        "exclude_keywords": ["增强", "策略", "指增", "创业板", "双创", "100", "200", "芯片", "医药", "材料", "人工智能"]
+      },
       "etfs": [
-        {
-          "code": "588000",
-          "name": "华夏科创50ETF",
-          "short_name": "华夏科创",
-          "exchange": "SH",
-          "secid": "1.588000"
-        },
-        {
-          "code": "588080",
-          "name": "易方达科创50ETF",
-          "short_name": "易方达科创",
-          "exchange": "SH",
-          "secid": "1.588080"
-        },
-        {
-          "code": "588050",
-          "name": "工银科创50ETF",
-          "short_name": "工银科创",
-          "exchange": "SH",
-          "secid": "1.588050"
-        },
-        {
-          "code": "588090",
-          "name": "华泰柏瑞科创50ETF",
-          "short_name": "华泰科创",
-          "exchange": "SH",
-          "secid": "1.588090"
-        }
+        { "code": "588000", "name": "华夏科创50ETF", "short_name": "华夏科创", "exchange": "SH", "secid": "1.588000" },
+        { "code": "588080", "name": "易方达科创50ETF", "short_name": "易方达科创", "exchange": "SH", "secid": "1.588080" },
+        { "code": "588050", "name": "工银科创50ETF", "short_name": "工银科创", "exchange": "SH", "secid": "1.588050" },
+        { "code": "588090", "name": "华泰柏瑞科创50ETF", "short_name": "华泰科创", "exchange": "SH", "secid": "1.588090" },
+        { "code": "588060", "name": "广发科创50ETF", "short_name": "广发科创", "exchange": "SH", "secid": "1.588060" },
+        { "code": "588150", "name": "南方科创50ETF", "short_name": "南方科创", "exchange": "SH", "secid": "1.588150" },
+        { "code": "588180", "name": "国联安科创50ETF", "short_name": "国联安科创", "exchange": "SH", "secid": "1.588180" },
+        { "code": "588040", "name": "鹏华科创50ETF", "short_name": "鹏华科创", "exchange": "SH", "secid": "1.588040" },
+        { "code": "588940", "name": "富国科创50ETF", "short_name": "富国科创", "exchange": "SH", "secid": "1.588940" }
       ]
     },
     "cyb": {
       "id": "cyb",
-      "name": "创业板指核心ETF篮子",
+      "name": "创业板指全市场ETF篮子",
       "short_name": "创业板指",
       "index_code": "399006",
       "index_secid": "0.399006",
       "index_name": "创业板指",
       "output_file": "public/data/cyb_flow.json",
       "enabled": true,
+      "anchor_codes": ["159915", "159952"],
+      "tracking_rules": {
+        "index_codes": ["399006"],
+        "include_keywords": ["创业板ETF", "创业板指数ETF", "创业板指ETF", "创业板交易型"],
+        "exclude_keywords": [
+          "50", "200", "中盘", "小盘", "成长", "价值", "科技", "医药",
+          "人工智能", "AI", "新能源", "电池", "软件", "增强", "策略", "指增", "双创", "动量", "低波"
+        ]
+      },
       "etfs": [
-        {
-          "code": "159915",
-          "name": "易方达创业板ETF",
-          "short_name": "易方达创",
-          "exchange": "SZ",
-          "secid": "0.159915"
-        },
-        {
-          "code": "159949",
-          "name": "华安创业板50ETF",
-          "short_name": "华安创50",
-          "exchange": "SZ",
-          "secid": "0.159949"
-        },
-        {
-          "code": "159952",
-          "name": "广发创业板ETF",
-          "short_name": "广发创",
-          "exchange": "SZ",
-          "secid": "0.159952"
-        },
-        {
-          "code": "159977",
-          "name": "天弘创业板ETF",
-          "short_name": "天弘创",
-          "exchange": "SZ",
-          "secid": "0.159977"
-        }
+        { "code": "159915", "name": "易方达创业板ETF", "short_name": "易方达创", "exchange": "SZ", "secid": "0.159915" },
+        { "code": "159952", "name": "广发创业板ETF", "short_name": "广发创", "exchange": "SZ", "secid": "0.159952" },
+        { "code": "159957", "name": "华夏创业板ETF", "short_name": "华夏创", "exchange": "SZ", "secid": "0.159957" },
+        { "code": "159977", "name": "天弘创业板ETF", "short_name": "天弘创", "exchange": "SZ", "secid": "0.159977" },
+        { "code": "159971", "name": "富国创业板ETF", "short_name": "富国创", "exchange": "SZ", "secid": "0.159971" },
+        { "code": "159958", "name": "工银创业板ETF", "short_name": "工银创", "exchange": "SZ", "secid": "0.159958" },
+        { "code": "159956", "name": "建信创业板ETF", "short_name": "建信创", "exchange": "SZ", "secid": "0.159956" },
+        { "code": "159908", "name": "博时创业板ETF", "short_name": "博时创", "exchange": "SZ", "secid": "0.159908" }
       ]
     }
   }
