@@ -191,11 +191,11 @@ def fetch_official_sse_etf_catalog() -> list[dict[str, str]]:
 
 
 def fetch_official_szse_etf_catalog() -> list[dict[str, str]]:
-    """从深交所官网公开接口分页获取全市场在市 ETF 列表。"""
+    """从深交所基金官网（fund.szse.cn）分页获取全市场在市 ETF 列表。"""
     if requests is None:
         return []
-    url = "https://www.szse.cn/api/report/ShowReport/data"
-    headers = {"Referer": "https://www.szse.cn/market/product/list/etfList/index.html"}
+    url = "https://fund.szse.cn/api/report/ShowReport/data"
+    headers = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
     out: list[dict[str, str]] = []
     page = 1
     page_count = 1
@@ -476,7 +476,8 @@ def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, 
 
 def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
     """
-    直连深交所公开 ETF 份额接口（IPv4 + 分页全量缓存 + 熔断保护），返回总份额（万份）。
+    直连深交所基金官网（fund.szse.cn）公开 ETF 份额接口（IPv4 + 分页全量缓存 + akshare 兜底 + 熔断保护），
+    返回总份额（万份）。
     """
     global _SZSE_CONSECUTIVE_FAILS, _SZSE_CIRCUIT_OPEN
     if requests is None or not codes or _SZSE_CIRCUIT_OPEN:
@@ -487,8 +488,8 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
     if cached is not None:
         return {c: cached[c] for c in codes if c in cached}
 
-    url = "https://www.szse.cn/api/report/ShowReport/data"
-    headers = {"Referer": "https://www.szse.cn/market/product/list/etfList/index.html"}
+    url = "https://fund.szse.cn/api/report/ShowReport/data"
+    headers = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
     day_all: dict[str, float] = {}
     page = 1
     page_count = 1
@@ -524,6 +525,21 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
                     val = float(str(raw_val).replace(",", ""))
                     day_all[item_code] = val / 10000.0 if val > 1e8 else val
             page += 1
+
+        # 若直连未返回，尝试新版 akshare fund_etf_scale_szse 兜底
+        if not day_all and ak is not None and hasattr(ak, "fund_etf_scale_szse"):
+            df = ak.fund_etf_scale_szse(date=trade_date.replace("-", ""))
+            if df is not None and not df.empty:
+                code_col = next((c for c in df.columns if "代码" in str(c)), None)
+                vol_col = next((c for c in df.columns if "份额" in str(c) or "规模" in str(c)), None)
+                if code_col and vol_col:
+                    for _, row in df.iterrows():
+                        sc = str(row[code_col]).strip()
+                        rv = row[vol_col]
+                        if sc and rv is not None and str(rv).strip() not in ("", "-"):
+                            v = float(str(rv).replace(",", ""))
+                            day_all[sc] = v / 10000.0 if v > 1e8 else v
+
         with _CACHE_LOCK:
             _SZSE_CONSECUTIVE_FAILS = 0
             _SZSE_DAILY_CACHE[trade_date] = day_all
