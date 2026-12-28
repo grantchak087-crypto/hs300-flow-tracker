@@ -474,10 +474,13 @@ def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, 
     return {c: day_all[c] for c in codes if c in day_all}
 
 
+_SZSE_NET_LOCK = threading.Lock()
+
+
 def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
     """
-    直连深交所基金官网（fund.szse.cn）公开 ETF 份额接口（IPv4 + 分页全量缓存 + akshare 兜底 + 熔断保护），
-    返回总份额（万份）。
+    直连深交所基金官网（fund.szse.cn）公开 ETF 份额接口：
+    使用专用串行锁 + PAGESIZE=500 + 温和限速，避免并发触发深交所流控；返回总份额（万份）。
     """
     global _SZSE_CONSECUTIVE_FAILS, _SZSE_CIRCUIT_OPEN
     if requests is None or not codes or _SZSE_CIRCUIT_OPEN:
@@ -488,72 +491,68 @@ def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str,
     if cached is not None:
         return {c: cached[c] for c in codes if c in cached}
 
-    url = "https://fund.szse.cn/api/report/ShowReport/data"
-    headers = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
-    day_all: dict[str, float] = {}
-    page = 1
-    page_count = 1
-    try:
-        while page <= page_count and page <= 20:
-            params = {
-                "SHOWTYPE": "JSON",
-                "CATALOGID": "1945",
-                "TABKEY": "tab1",
-                "txtQueryDate": trade_date,
-                "PAGENO": str(page),
-                "PAGESIZE": "100",
-                "random": str(random.random()),
-            }
-
-            def _req(p: dict[str, str] = params) -> Any:
-                resp = get_session().get(url, params=p, headers=headers, timeout=10)
-                resp.raise_for_status()
-                return resp.json()
-
-            payload = with_retry(_req, desc=f"深交所ETF份额({trade_date}#p{page})", retries=2)
-            if not isinstance(payload, list) or not payload:
-                break
-            meta = payload[0].get("metadata") or {}
-            page_count = int(meta.get("pagecount") or 1)
-            rows = payload[0].get("data") or []
-            for item in rows:
-                item_code = strip_html(item.get("jjdm", ""))
-                if not item_code:
-                    continue
-                raw_val = item.get("dqgm") or item.get("fe")
-                if raw_val is not None and str(raw_val).strip() not in ("", "-"):
-                    val = float(str(raw_val).replace(",", ""))
-                    day_all[item_code] = val / 10000.0 if val > 1e8 else val
-            page += 1
-
-        # 若直连未返回，尝试新版 akshare fund_etf_scale_szse 兜底
-        if not day_all and ak is not None and hasattr(ak, "fund_etf_scale_szse"):
-            df = ak.fund_etf_scale_szse(date=trade_date.replace("-", ""))
-            if df is not None and not df.empty:
-                code_col = next((c for c in df.columns if "代码" in str(c)), None)
-                vol_col = next((c for c in df.columns if "份额" in str(c) or "规模" in str(c)), None)
-                if code_col and vol_col:
-                    for _, row in df.iterrows():
-                        sc = str(row[code_col]).strip()
-                        rv = row[vol_col]
-                        if sc and rv is not None and str(rv).strip() not in ("", "-"):
-                            v = float(str(rv).replace(",", ""))
-                            day_all[sc] = v / 10000.0 if v > 1e8 else v
-
+    with _SZSE_NET_LOCK:
+        # 二次检查缓存（可能刚被上一个等待线程填充）
         with _CACHE_LOCK:
-            _SZSE_CONSECUTIVE_FAILS = 0
-            _SZSE_DAILY_CACHE[trade_date] = day_all
-    except Exception as exc:  # noqa: BLE001
-        with _CACHE_LOCK:
-            _SZSE_CONSECUTIVE_FAILS += 1
-            if _SZSE_CONSECUTIVE_FAILS >= 5 and not _SZSE_CIRCUIT_OPEN:
-                _SZSE_CIRCUIT_OPEN = True
-                logger.error(
-                    "深交所接口连续 %d 次不可达，触发熔断保护（避免任务超时）：%s",
-                    _SZSE_CONSECUTIVE_FAILS,
-                    exc,
-                )
-        raise
+            cached = _SZSE_DAILY_CACHE.get(trade_date)
+        if cached is not None:
+            return {c: cached[c] for c in codes if c in cached}
+        if _SZSE_CIRCUIT_OPEN:
+            return {}
+
+        url = "https://fund.szse.cn/api/report/ShowReport/data"
+        headers = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html"}
+        day_all: dict[str, float] = {}
+        page = 1
+        page_count = 1
+        try:
+            while page <= page_count and page <= 15:
+                params = {
+                    "SHOWTYPE": "JSON",
+                    "CATALOGID": "1945",
+                    "TABKEY": "tab1",
+                    "txtQueryDate": trade_date,
+                    "PAGENO": str(page),
+                    "PAGESIZE": "500",
+                    "random": str(random.random()),
+                }
+
+                def _req(p: dict[str, str] = params) -> Any:
+                    resp = get_session().get(url, params=p, headers=headers, timeout=12)
+                    resp.raise_for_status()
+                    return resp.json()
+
+                payload = with_retry(_req, desc=f"深交所ETF份额({trade_date}#p{page})", retries=2, base_delay=1.2)
+                if not isinstance(payload, list) or not payload:
+                    break
+                meta = payload[0].get("metadata") or {}
+                page_count = int(meta.get("pagecount") or 1)
+                rows = payload[0].get("data") or []
+                for item in rows:
+                    item_code = strip_html(item.get("jjdm", ""))
+                    if not item_code:
+                        continue
+                    raw_val = item.get("dqgm") or item.get("fe")
+                    if raw_val is not None and str(raw_val).strip() not in ("", "-"):
+                        val = float(str(raw_val).replace(",", ""))
+                        day_all[item_code] = val / 10000.0 if val > 1e8 else val
+                page += 1
+                time.sleep(0.28)
+
+            with _CACHE_LOCK:
+                _SZSE_CONSECUTIVE_FAILS = 0
+                _SZSE_DAILY_CACHE[trade_date] = day_all
+        except Exception as exc:  # noqa: BLE001
+            with _CACHE_LOCK:
+                _SZSE_CONSECUTIVE_FAILS += 1
+                if _SZSE_CONSECUTIVE_FAILS >= 5 and not _SZSE_CIRCUIT_OPEN:
+                    _SZSE_CIRCUIT_OPEN = True
+                    logger.error(
+                        "深交所接口连续 %d 次不可达，触发熔断保护（避免任务超时）：%s",
+                        _SZSE_CONSECUTIVE_FAILS,
+                        exc,
+                    )
+            raise
 
     return {c: day_all[c] for c in codes if c in day_all}
 
