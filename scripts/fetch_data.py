@@ -440,88 +440,98 @@ def fetch_etf_ohlcv(
     return fetch_eastmoney_kline(secid, start_date, end_date, fqt=0)
 
 
+_SSE_DAILY_CACHE: dict[str, dict[str, float]] = {}
+_SZSE_DAILY_CACHE: dict[str, dict[str, float]] = {}
+
+
 def fetch_sse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
-    """直连上交所公开 ETF 规模接口，单次请求返回指定交易日全量上交所 ETF 总份额（万份）。"""
+    """直连上交所公开 ETF 规模接口，单日全量缓存供所有篮子复用，返回总份额（万份）。"""
     if requests is None or not codes:
         return {}
 
-    url = "https://query.sse.com.cn/commonQuery.do"
-    headers = {
-        **COMMON_HEADERS,
-        "Referer": "https://www.sse.com.cn/market/funddata/volumn/etfvolumn/",
-    }
-    params = {
-        "isPagination": "false",
-        "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L",
-        "STAT_DATE": trade_date,
-    }
+    if trade_date not in _SSE_DAILY_CACHE:
+        url = "https://query.sse.com.cn/commonQuery.do"
+        headers = {
+            **COMMON_HEADERS,
+            "Referer": "https://www.sse.com.cn/market/funddata/volumn/etfvolumn/",
+        }
+        params = {
+            "isPagination": "false",
+            "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L",
+            "STAT_DATE": trade_date,
+        }
 
-    def _req() -> dict[str, Any]:
-        resp = requests.get(url, params=params, headers=headers, timeout=15)
-        resp.raise_for_status()
-        return resp.json()
+        def _req() -> dict[str, Any]:
+            resp = requests.get(url, params=params, headers=headers, timeout=15)
+            resp.raise_for_status()
+            return resp.json()
 
-    data = with_retry(_req, desc=f"上交所ETF份额({trade_date})", retries=3)
-    rows = data.get("result") or []
-    result: dict[str, float] = {}
-    for item in rows:
-        sec_code = str(item.get("SEC_CODE", "")).strip()
-        if sec_code in codes:
+        data = with_retry(_req, desc=f"上交所ETF份额({trade_date})", retries=3)
+        rows = data.get("result") or []
+        day_all: dict[str, float] = {}
+        for item in rows:
+            sec_code = str(item.get("SEC_CODE", "")).strip()
             raw_vol = item.get("TOT_VOL")
-            if raw_vol is not None and str(raw_vol).strip() not in ("", "-"):
-                result[sec_code] = float(str(raw_vol).replace(",", ""))
-    return result
+            if sec_code and raw_vol is not None and str(raw_vol).strip() not in ("", "-"):
+                day_all[sec_code] = float(str(raw_vol).replace(",", ""))
+        _SSE_DAILY_CACHE[trade_date] = day_all
+
+    day_map = _SSE_DAILY_CACHE[trade_date]
+    return {c: day_map[c] for c in codes if c in day_map}
 
 
 def fetch_szse_etf_shares_by_date(trade_date: str, codes: set[str]) -> dict[str, float]:
     """
-    直连深交所公开 ETF 份额接口（分页批量拉取，避免逐只请求耗时），返回总份额（万份）。
+    直连深交所公开 ETF 份额接口（分页全量拉取并按日缓存供所有篮子复用），返回总份额（万份）。
     """
     if requests is None or not codes:
         return {}
 
-    url = "https://www.szse.cn/api/report/ShowReport/data"
-    headers = {
-        **COMMON_HEADERS,
-        "Referer": "https://www.szse.cn/market/product/list/etfList/index.html",
-    }
-    result: dict[str, float] = {}
-    page = 1
-    page_count = 1
-    while page <= page_count and page <= 30:
-        params = {
-            "SHOWTYPE": "JSON",
-            "CATALOGID": "1945",
-            "TABKEY": "tab1",
-            "txtQueryDate": trade_date,
-            "PAGENO": str(page),
-            "PAGESIZE": "100",
-            "random": str(random.random()),
+    if trade_date not in _SZSE_DAILY_CACHE:
+        url = "https://www.szse.cn/api/report/ShowReport/data"
+        headers = {
+            **COMMON_HEADERS,
+            "Referer": "https://www.szse.cn/market/product/list/etfList/index.html",
         }
+        day_all: dict[str, float] = {}
+        page = 1
+        page_count = 1
+        while page <= page_count and page <= 30:
+            params = {
+                "SHOWTYPE": "JSON",
+                "CATALOGID": "1945",
+                "TABKEY": "tab1",
+                "txtQueryDate": trade_date,
+                "PAGENO": str(page),
+                "PAGESIZE": "100",
+                "random": str(random.random()),
+            }
 
-        def _req(p: dict[str, str] = params) -> Any:
-            resp = requests.get(url, params=p, headers=headers, timeout=15)
-            resp.raise_for_status()
-            return resp.json()
+            def _req(p: dict[str, str] = params) -> Any:
+                resp = requests.get(url, params=p, headers=headers, timeout=15)
+                resp.raise_for_status()
+                return resp.json()
 
-        payload = with_retry(_req, desc=f"深交所ETF份额({trade_date}#p{page})", retries=3)
-        if not isinstance(payload, list) or not payload:
-            break
-        meta = payload[0].get("metadata") or {}
-        page_count = int(meta.get("pagecount") or 1)
-        rows = payload[0].get("data") or []
-        for item in rows:
-            item_code = strip_html(item.get("jjdm", ""))
-            if item_code in codes:
+            payload = with_retry(_req, desc=f"深交所ETF份额({trade_date}#p{page})", retries=3)
+            if not isinstance(payload, list) or not payload:
+                break
+            meta = payload[0].get("metadata") or {}
+            page_count = int(meta.get("pagecount") or 1)
+            rows = payload[0].get("data") or []
+            for item in rows:
+                item_code = strip_html(item.get("jjdm", ""))
+                if not item_code:
+                    continue
                 raw_val = item.get("dqgm") or item.get("fe")
                 if raw_val is not None and str(raw_val).strip() not in ("", "-"):
                     val = float(str(raw_val).replace(",", ""))
-                    result[item_code] = val / 10000.0 if val > 1e8 else val
-        if len(result) >= len(codes):
-            break
-        page += 1
-        time.sleep(0.08)
-    return result
+                    day_all[item_code] = val / 10000.0 if val > 1e8 else val
+            page += 1
+            time.sleep(0.06)
+        _SZSE_DAILY_CACHE[trade_date] = day_all
+
+    day_map = _SZSE_DAILY_CACHE[trade_date]
+    return {c: day_map[c] for c in codes if c in day_map}
 
 
 def compute_etf_daily_flow(
