@@ -382,11 +382,11 @@ export const App: React.FC = () => {
                 <p>
                   · 异常保护：若单日份额变动超过 ±40% 且价格反向折算（基金拆分/合并），自动标记并按总规模变动平滑处理。
                 </p>
-                {(activeBasket.id === 'cyb' || dataset.meta.szse_history_source === 'quarterly_f10') && (
+                {dataset.meta.szse_history_source === 'quarterly_f10' && (
                   <p className="quarterly-disclosure" id="flow-quarterly-disclosure">
-                    · <strong>数据口径标注（季度数据）</strong>：创业板指成分 ETF 全部在深交所上市，
-                    {dataset.meta.szse_daily_start_date || '2026-12-28'} 之前的历史存量数据基于<strong>公募基金季度报告（季度数据）</strong>还原（历史单日柱不伪造）；自{' '}
-                    {dataset.meta.szse_daily_start_date || '2026-12-28'} 起每个交易日自动抓取深交所盘后份额快照并实时更新创业板每日净流入/流出。
+                    · <strong>数据口径标注（早期为季度数据）</strong>：深交所官方日频 ETF 份额归档自{' '}
+                    {dataset.meta.szse_daily_start_date || '2026-12-28'} 起完整提供；该日期之前的深市成分 ETF 历史存量基于<strong>公募基金季度报告（季度数据）</strong>还原（不伪造单日柱），自{' '}
+                    {dataset.meta.szse_daily_start_date || '2026-12-28'} 起均为深交所官方真实日频份额与每日净流入/流出。
                   </p>
                 )}
               </footer>

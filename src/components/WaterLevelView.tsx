@@ -472,11 +472,11 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
         <p>
           · 周期聚合规则：份额水位属于“存量”指标，切换周/月/季/年视图时严格取各周期最后一个交易日的期末值（LAST），不做累加。
         </p>
-        {(target.basketId === 'cyb' || dataset?.meta.szse_history_source === 'quarterly_f10') && (
+        {dataset?.meta.szse_history_source === 'quarterly_f10' && (
           <p className="quarterly-disclosure" id="wl-quarterly-disclosure">
-            · <strong>数据口径标注（季度数据）</strong>：创业板指（及深市成分 ETF）受限于深交所免费接口仅提供当日快照，
-            {dataset?.meta.szse_daily_start_date || '2026-12-28'} 之前的历史存量份额基于<strong>公募基金季度报告（季度数据）</strong>还原；自{' '}
-            {dataset?.meta.szse_daily_start_date || '2026-12-28'} 起每日盘后自动记录深交所真实快照并持续更新每日净流入/流出。
+            · <strong>数据口径标注（早期为季度数据）</strong>：深交所官方日频 ETF 份额归档自{' '}
+            {dataset?.meta.szse_daily_start_date || '2026-12-28'} 起完整提供；该日期之前的深市成分 ETF 历史存量基于<strong>公募基金季度报告（季度数据）</strong>还原，自{' '}
+            {dataset?.meta.szse_daily_start_date || '2026-12-28'} 起均为深交所官方真实日频份额。
           </p>
         )}
       </footer>
