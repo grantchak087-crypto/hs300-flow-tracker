@@ -94,7 +94,7 @@ jobs:
             exit 0
           fi
           git add public/data/*.json
-          LATEST_DATE=$(python3 -c "import json; print(json.load(open('public/data/hs300_flow.json'))['meta']['latest_date'])")
+          LATEST_DATE=$(python3 -c "import glob, json; dates = [json.load(open(p))['meta']['latest_date'] for p in glob.glob('public/data/*_flow.json')]; print(max(dates) if dates else 'unknown')")
           git commit -m "chore(data): update etf flow data (${LATEST_DATE})"
           git push
           echo "changed=true" >> "$GITHUB_OUTPUT"
