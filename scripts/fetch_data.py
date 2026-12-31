@@ -1544,10 +1544,7 @@ def update_market_etf_rank(
     if len(trade_dates) < 2:
         return False
 
-    # 预热深交所近 25 个交易日全市场份额缓存（仅 1 次请求）
-    prefetch_szse_daily_shares_range(trade_dates[0], trade_dates[-1])
-
-    # 预热上交所近 25 个交易日全市场份额缓存（复用 _SSE_DAILY_CACHE）
+    # 先预热上交所近 25 个交易日全市场份额缓存（复用 _SSE_DAILY_CACHE），确定最新已披露交易日
     def _warm_sse(d: str) -> None:
         try:
             fetch_sse_etf_shares_by_date(d, {"510300"})
@@ -1557,16 +1554,21 @@ def update_market_etf_rank(
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(_warm_sse, trade_dates))
 
-    # 找出沪深两市都已披露完整数据的有效交易日
-    valid_days: list[str] = []
     with _CACHE_LOCK:
         sse_snap = {d: dict(v) for d, v in _SSE_DAILY_CACHE.items() if d in trade_dates and v}
-    with _SZSE_NET_LOCK:
-        szse_snap = {d: dict(v) for d, v in _SZSE_DAILY_CACHE.items() if d in trade_dates and v}
 
-    for d in trade_dates:
-        if sse_snap.get(d) and szse_snap.get(d):
-            valid_days.append(d)
+    if len(sse_snap) < 2:
+        logger.warning("[market_rank] 上交所近 25 日有效份额不足 2 天，跳过全市场榜单生成。")
+        return False
+
+    sse_dates = sorted(sse_snap.keys())
+    # 用上交所最新已披露日期作为深交所查询终点，避免传入当日未披露日期导致深交所接口返回空表
+    prefetch_szse_daily_shares_range(sse_dates[0], sse_dates[-1])
+
+    with _SZSE_NET_LOCK:
+        szse_snap = {d: dict(v) for d, v in _SZSE_DAILY_CACHE.items() if d in sse_snap and v}
+
+    valid_days: list[str] = [d for d in sse_dates if sse_snap.get(d) and szse_snap.get(d)]
 
     if len(valid_days) < 2:
         logger.warning("[market_rank] 沪深两市共同有效交易日不足 2 天，跳过全市场榜单生成。")
