@@ -143,9 +143,8 @@ export const App: React.FC = () => {
     }
   }, [activeBasketId]);
 
-  // 加载全市场 1,100+ ETF 申赎榜单
+  // 加载全市场 1,100+ ETF 申赎榜单（组件挂载时加载一次）
   useEffect(() => {
-    if (marketRank || marketRankLoading) return;
     let cancelled = false;
     setMarketRankLoading(true);
     fetch('./data/market_etf_rank.json', { cache: 'no-cache' })
@@ -164,7 +163,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [marketRank, marketRankLoading]);
+  }, []);
 
   // 在总览页并发预加载全部 7 个宽基指数
   useEffect(() => {
