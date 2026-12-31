@@ -4,6 +4,7 @@ import type {
   AggregatedBar,
   MaVisibility,
   PeriodKey,
+  QuickRangeKey,
   ThemeMode,
   VisibleRangeSummary,
 } from '../types/flow';
@@ -14,6 +15,34 @@ import {
   formatSignedFlow,
   formatSignedPct,
 } from '../utils/aggregation';
+import { findExtremeSignalIndices } from '../utils/signals';
+
+const QUICK_RANGES: { key: QuickRangeKey; label: string }[] = [
+  { key: '1m', label: '近1月' },
+  { key: '3m', label: '近3月' },
+  { key: '1y', label: '近1年' },
+  { key: 'since_base', label: '23-10以来' },
+  { key: 'all', label: '全部' },
+];
+
+function computeQuickZoom(bars: AggregatedBar[], key: QuickRangeKey): { start: number; end: number } {
+  const n = bars.length;
+  if (n <= 1 || key === 'all') return { start: 0, end: 100 };
+  const lastDate = bars[n - 1].endDate;
+  let cutoff = '';
+  if (key === 'since_base') {
+    cutoff = '2023-10-23';
+  } else {
+    const d = new Date(`${lastDate}T00:00:00`);
+    if (key === '1m') d.setMonth(d.getMonth() - 1);
+    else if (key === '3m') d.setMonth(d.getMonth() - 3);
+    else if (key === '1y') d.setFullYear(d.getFullYear() - 1);
+    cutoff = d.toISOString().slice(0, 10);
+  }
+  const idx = bars.findIndex((b) => b.endDate >= cutoff);
+  if (idx <= 0) return { start: 0, end: 100 };
+  return { start: (idx / (n - 1)) * 100, end: 100 };
+}
 
 interface LinkedFlowChartProps {
   bars: AggregatedBar[];
@@ -36,6 +65,7 @@ function getThemeColors(theme: ThemeMode) {
       ma30: '#D97706',
       ma60: '#0284C7',
       ma250: '#DB2777',
+      cumLine: '#0284C7',
       grid: 'rgba(15, 23, 42, 0.065)',
       axisText: '#64748B',
       crosshair: 'rgba(15, 23, 42, 0.35)',
@@ -53,6 +83,7 @@ function getThemeColors(theme: ThemeMode) {
     ma30: '#F59E0B',
     ma60: '#38BDF8',
     ma250: '#F472B6',
+    cumLine: '#38BDF8',
     grid: 'rgba(255, 255, 255, 0.055)',
     axisText: '#7D879B',
     crosshair: 'rgba(237, 241, 247, 0.38)',
@@ -97,6 +128,9 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
     ma60: true,
     ma250: true,
   });
+  const [showCumLine, setShowCumLine] = useState<boolean>(true);
+  const [showSignals, setShowSignals] = useState<boolean>(true);
+  const [activeRange, setActiveRange] = useState<QuickRangeKey | null>('3m');
 
   const ma30 = useMemo(() => calculateMA(bars, 30), [bars]);
   const ma60 = useMemo(() => calculateMA(bars, 60), [bars]);
@@ -118,10 +152,25 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
     onVisibleRangeChange(summary);
   };
 
+  const handleQuickRange = (key: QuickRangeKey) => {
+    const next = computeQuickZoom(bars, key);
+    zoomRangeRef.current = next;
+    setActiveRange(key);
+    emitVisibleRange(next.start, next.end, bars);
+    if (chartRef.current) {
+      chartRef.current.dispatchAction({
+        type: 'dataZoom',
+        start: next.start,
+        end: next.end,
+      });
+    }
+  };
+
   // 切换周期时重置默认缩放范围
   useEffect(() => {
     const def = getDefaultZoomRange(bars.length, period);
     zoomRangeRef.current = def;
+    setActiveRange(period === 'day' ? '3m' : null);
     emitVisibleRange(def.start, def.end, bars);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period, bars]);
@@ -194,6 +243,7 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
     const colors = getThemeColors(theme);
     const categories = bars.map((b) => b.label);
     const ohlcData = bars.map((b) => [b.open, b.close, b.low, b.high]);
+    const flowValues = bars.map((b) => b.totalNetFlow);
     const flowData = bars.map((b) => ({
       value: b.totalNetFlow,
       itemStyle: {
@@ -203,6 +253,44 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
         borderRadius: b.totalNetFlow >= 0 ? [2, 2, 0, 0] : [0, 0, 2, 2],
       },
     }));
+
+    // 累计净流入折线数据
+    let runningCum = 0;
+    const cumFlowData = bars.map((b) => {
+      runningCum += b.totalNetFlow;
+      return Number(runningCum.toFixed(2));
+    });
+
+    // 极端护盘/派发日标注点（仅日K且开启开关时展示）
+    const signalMarkPoints: NonNullable<echarts.MarkPointComponentOption['data']> = [];
+    if (showSignals && period === 'day') {
+      const { buyIndices, sellIndices } = findExtremeSignalIndices(flowValues);
+      for (const idx of buyIndices) {
+        signalMarkPoints.push({
+          name: '护盘',
+          coord: [idx, bars[idx].low],
+          value: '护',
+          symbol: 'pin',
+          symbolSize: 22,
+          symbolRotate: 180,
+          symbolOffset: [0, 12],
+          itemStyle: { color: colors.up },
+          label: { color: '#fff', fontSize: 9, fontWeight: 700, offset: [0, 1] },
+        });
+      }
+      for (const idx of sellIndices) {
+        signalMarkPoints.push({
+          name: '派发',
+          coord: [idx, bars[idx].high],
+          value: '卖',
+          symbol: 'pin',
+          symbolSize: 22,
+          symbolOffset: [0, -10],
+          itemStyle: { color: colors.down },
+          label: { color: '#fff', fontSize: 9, fontWeight: 700, offset: [0, -1] },
+        });
+      }
+    }
 
     const option: echarts.EChartsOption = {
       animation: false,
@@ -324,6 +412,13 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
             formatter: (v: number) => `${v > 0 ? '+' : ''}${Math.round(v)}`,
           },
         },
+        {
+          type: 'value',
+          gridIndex: 1,
+          scale: true,
+          show: false,
+          splitLine: { show: false },
+        },
       ],
       dataZoom: [
         {
@@ -368,6 +463,12 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
             borderColor: colors.up,
             borderColor0: colors.down,
           },
+          markPoint: signalMarkPoints.length
+            ? {
+                silent: true,
+                data: signalMarkPoints,
+              }
+            : undefined,
         },
         {
           name: 'MA30',
@@ -407,11 +508,22 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
           barMaxWidth: 16,
           data: flowData,
         },
+        {
+          name: '累计净流入',
+          type: 'line',
+          xAxisIndex: 1,
+          yAxisIndex: 2,
+          data: showCumLine ? cumFlowData : [],
+          smooth: 0.2,
+          showSymbol: false,
+          lineStyle: { width: 1.5, color: colors.cumLine },
+          silent: true,
+        },
       ],
     };
 
     chart.setOption(option, true);
-  }, [bars, indexName, ma30, ma60, ma250, maVisible, period, theme]);
+  }, [bars, indexName, ma30, ma60, ma250, maVisible, period, showCumLine, showSignals, theme]);
 
   const toggleMa = (key: keyof MaVisibility) => {
     setMaVisible((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -436,8 +548,8 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
         : 'text-neutral';
 
   return (
-    <section className="panel-card" aria-label="沪深300 K线与资金流向联动双图">
-      {/* 周期切换与均线图例 */}
+    <section className="panel-card" aria-label="指数 K线与资金流向联动双图">
+      {/* 周期切换与均线/叠加图例 */}
       <div className="chart-header">
         <div className="period-tabs" role="tablist" aria-label="K线周期切换">
           {PERIOD_OPTIONS.map((opt) => (
@@ -455,7 +567,7 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
           ))}
         </div>
 
-        <div className="ma-legend-row" aria-label="均线开关">
+        <div className="ma-legend-row" aria-label="均线与叠加开关">
           <button
             id="toggle-ma30"
             type="button"
@@ -483,7 +595,42 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
             <span className="ma-dot" style={{ background: 'var(--ma250-color)' }} />
             MA250 {activeMa250 !== null ? activeMa250.toFixed(0) : '--'}
           </button>
+          <button
+            id="toggle-cum-line"
+            type="button"
+            className={`ma-toggle ${!showCumLine ? 'ma-toggle--off' : ''}`}
+            onClick={() => setShowCumLine((v) => !v)}
+          >
+            <span className="ma-dot" style={{ background: '#38BDF8' }} />
+            累计曲线
+          </button>
+          {period === 'day' && (
+            <button
+              id="toggle-signal-marks"
+              type="button"
+              className={`ma-toggle ${!showSignals ? 'ma-toggle--off' : ''}`}
+              onClick={() => setShowSignals((v) => !v)}
+            >
+              <span className="ma-dot" style={{ background: 'var(--flow-up)' }} />
+              护盘标注
+            </button>
+          )}
         </div>
+      </div>
+
+      {/* 快捷时间区间胶囊 */}
+      <div className="quick-range-bar" role="group" aria-label="快捷时间区间">
+        {QUICK_RANGES.map((r) => (
+          <button
+            key={r.key}
+            id={`flow-range-${r.key}`}
+            type="button"
+            className={`quick-range-btn ${activeRange === r.key ? 'quick-range-btn--active' : ''}`}
+            onClick={() => handleQuickRange(r.key)}
+          >
+            {r.label}
+          </button>
+        ))}
       </div>
 
       {/* 十字光标联动实时读数条 */}
@@ -536,8 +683,8 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
       <div className="chart-canvas-wrap" ref={containerRef} id="linked-flow-chart" />
 
       <div className="chart-hint-bar">
-        <span>主图: {indexName} K线 · 附图: 核心ETF篮子净流入(亿元)</span>
-        <span>双指缩放 / 滑动拖动 · 点击锁定日期</span>
+        <span>主图: {indexName} K线 · 附图: 红绿柱(日流) + 蓝线(累计)</span>
+        <span>快捷区间 / 双指缩放 · 点击锁定日期</span>
       </div>
     </section>
   );

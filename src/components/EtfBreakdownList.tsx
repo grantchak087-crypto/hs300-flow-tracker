@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Star } from 'lucide-react';
 import type { AggregatedBar, PeriodKey } from '../types/flow';
 import {
   formatShareChangeWan,
@@ -10,11 +10,18 @@ import {
 interface EtfBreakdownListProps {
   bar: AggregatedBar | undefined;
   period: PeriodKey;
+  watchlist?: string[];
+  onToggleWatch?: (code: string) => void;
 }
 
 const DEFAULT_VISIBLE_COUNT = 8;
 
-export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({ bar, period }) => {
+export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({
+  bar,
+  period,
+  watchlist = [],
+  onToggleWatch,
+}) => {
   const [expanded, setExpanded] = useState(false);
 
   if (!bar) return null;
@@ -78,11 +85,22 @@ export const EtfBreakdownList: React.FC<EtfBreakdownListProps> = ({ bar, period 
                 ? 'text-down'
                 : 'text-neutral';
           const barWidthPct = Math.min(100, (Math.abs(etf.net_flow) / maxAbsFlow) * 100);
+          const watched = watchlist.includes(etf.code);
 
           return (
             <div className="etf-row" role="listitem" key={etf.code} id={`etf-row-${etf.code}`}>
               <div className="etf-name-col">
                 <div className="etf-name-line">
+                  {onToggleWatch && (
+                    <button
+                      type="button"
+                      className={`star-btn star-btn--sm ${watched ? 'star-btn--active' : ''}`}
+                      onClick={() => onToggleWatch(etf.code)}
+                      aria-label={watched ? '取消自选' : '加入自选'}
+                    >
+                      <Star size={12} fill={watched ? 'currentColor' : 'none'} />
+                    </button>
+                  )}
                   <span className="etf-name">{etf.name}</span>
                   {etf.anomaly && <span className="anomaly-tag">异常平滑</span>}
                 </div>

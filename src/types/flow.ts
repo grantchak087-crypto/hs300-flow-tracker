@@ -1,8 +1,68 @@
 export type BasketId = 'hs300' | 'sz50' | 'zz500' | 'zz1000' | 'a500' | 'kc50' | 'cyb';
 
-export type AppViewTab = 'flow' | 'water-level';
+export type AppViewTab = 'overview' | 'flow' | 'water-level' | 'market';
 
 export type WaterLevelMode = 'absolute' | 'incremental';
+
+export type QuickRangeKey = '1m' | '3m' | '1y' | 'since_base' | 'all';
+
+export type MarketEtfCategory =
+  | 'broad'
+  | 'sector'
+  | 'cross_border'
+  | 'commodity'
+  | 'bond_money';
+
+export interface MarketCategorySummary {
+  label: string;
+  count: number;
+  flow_1d: number;
+  flow_5d: number;
+  flow_20d: number;
+  aum: number;
+}
+
+export interface MarketEtfItem {
+  c: string; // code
+  n: string; // name
+  x: 'SH' | 'SZ'; // exchange
+  cat: MarketEtfCategory;
+  p: number; // latest close
+  chg: number; // pct_chg %
+  sh: number; // shares (万份)
+  aum: number; // 亿元
+  f1: number; // 1d net flow (亿元)
+  f5: number; // 5d net flow (亿元)
+  f20: number; // 20d net flow (亿元)
+  st: number; // streak days (+inflow / -outflow)
+  rf: number[]; // recent 10d daily flows (亿元)
+}
+
+export interface MarketRankDataset {
+  meta: {
+    updated_at: string;
+    latest_date: string;
+    total_etfs: number;
+    dates: string[];
+  };
+  summary: {
+    total_flow_1d: number;
+    total_flow_5d: number;
+    total_flow_20d: number;
+    inflow_count: number;
+    outflow_count: number;
+    by_category: Record<MarketEtfCategory, MarketCategorySummary>;
+  };
+  etfs: MarketEtfItem[];
+}
+
+export interface FlowSignalInfo {
+  percentile1y: number;
+  streak: number;
+  level: 'strong_buy' | 'buy' | 'neutral' | 'sell' | 'strong_sell';
+  badgeText: string;
+  detailText: string;
+}
 
 export interface BasketOption {
   id: BasketId;

@@ -88,7 +88,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet public/data/; then
+          if [ -z "$(git status --porcelain public/data/)" ]; then
             echo "No data changes detected. Skipping commit."
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -101,7 +101,7 @@ jobs:
 
   deploy-pages:
     needs: fetch-and-commit
-    if: ${{ needs.fetch-and-commit.outputs.changed == 'true' }}
+    if: ${{ needs.fetch-and-commit.outputs.changed == 'true' && github.ref == 'refs/heads/main' }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
