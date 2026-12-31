@@ -378,9 +378,6 @@ export const App: React.FC = () => {
                   ? '全市场ETF申赎'
                   : '国家队资金流向'}
             </h1>
-            <span className="beta-badge" title="v2 测试版">
-              v2 Beta
-            </span>
           </div>
           <div className="brand-subtitle mono">
             <span>
