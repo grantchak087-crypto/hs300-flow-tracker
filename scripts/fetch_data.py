@@ -503,22 +503,31 @@ def _fetch_szse_daily_chunk(chunk_start: str, chunk_end: str) -> dict[str, dict[
         "random": str(random.random()),
     }
 
-    def _req() -> bytes:
+    def _req() -> Any:
         resp = get_session().get(url, params=params, headers=headers, timeout=25)
         resp.raise_for_status()
         if len(resp.content) < 200:
             raise ValueError(f"深交所日频规模 xlsx 响应过小({len(resp.content)}B)")
-        return resp.content
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            parsed = pd.read_excel(io.BytesIO(resp.content), engine="openpyxl", dtype=str)
+        if (parsed is None or parsed.empty) and chunk_end >= "2017-01-03":
+            raise ValueError(
+                f"深交所日频规模返回空表({len(resp.content)}B, cols={list(parsed.columns) if parsed is not None else []})"
+            )
+        return parsed
 
-    content = with_retry(
-        _req,
-        desc=f"深交所日频ETF规模({chunk_start}~{chunk_end})",
-        retries=3,
-        base_delay=1.2,
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        df = pd.read_excel(io.BytesIO(content), engine="openpyxl", dtype=str)
+    try:
+        df = with_retry(
+            _req,
+            desc=f"深交所日频ETF规模({chunk_start}~{chunk_end})",
+            retries=3,
+            base_delay=1.5,
+        )
+    except Exception as exc:  # noqa: BLE001
+        if chunk_end < "2017-01-03":
+            return {}
+        raise exc
 
     chunk_map: dict[str, dict[str, float]] = {}
     if df is None or df.empty:
@@ -531,6 +540,7 @@ def _fetch_szse_daily_chunk(chunk_start: str, chunk_end: str) -> dict[str, dict[
         None,
     )
     if not (date_col and code_col and vol_col):
+        logger.warning("深交所日频规模(%s~%s)列名异常: %s", chunk_start, chunk_end, list(df.columns))
         return chunk_map
 
     vol_col_str = str(vol_col)
@@ -570,8 +580,10 @@ def _fetch_szse_daily_chunk(chunk_start: str, chunk_end: str) -> dict[str, dict[
     return chunk_map
 
 
-def prefetch_szse_daily_shares_range(start_date: str, end_date: str) -> None:
-    """按 170 天分段并发拉取深交所 ETF 历史日频份额并写入全局缓存（全流程跨篮子复用）。"""
+def prefetch_szse_daily_shares_range(
+    start_date: str, end_date: str, chunk_days: int = 169
+) -> None:
+    """按分段并发拉取深交所 ETF 历史日频份额并写入全局缓存（全流程跨篮子复用）。"""
     global _SZSE_CIRCUIT_OPEN
     if requests is None or _SZSE_CIRCUIT_OPEN:
         return
@@ -584,7 +596,7 @@ def prefetch_szse_daily_shares_range(start_date: str, end_date: str) -> None:
     chunks: list[tuple[str, str]] = []
     cur = s_dt
     while cur <= e_dt:
-        nxt = min(e_dt, cur + timedelta(days=169))
+        nxt = min(e_dt, cur + timedelta(days=chunk_days))
         key = (cur.isoformat(), nxt.isoformat())
         with _SZSE_NET_LOCK:
             if key not in _SZSE_FETCHED_CHUNKS:
@@ -1562,8 +1574,8 @@ def update_market_etf_rank(
         return False
 
     sse_dates = sorted(sse_snap.keys())
-    # 用上交所最新已披露日期作为深交所查询终点，避免传入当日未披露日期导致深交所接口返回空表
-    prefetch_szse_daily_shares_range(sse_dates[0], sse_dates[-1])
+    # 用上交所最新已披露日期作为深交所查询终点，按 10 天小分段拉取避免近期单表行数超限
+    prefetch_szse_daily_shares_range(sse_dates[0], sse_dates[-1], chunk_days=10)
 
     with _SZSE_NET_LOCK:
         szse_snap = {d: dict(v) for d, v in _SZSE_DAILY_CACHE.items() if d in sse_snap and v}
