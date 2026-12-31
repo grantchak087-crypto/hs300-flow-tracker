@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Moon, Sun } from 'lucide-react';
 import type {
   AppViewTab,
   BasketId,
   FlowDataset,
+  MarketRankDataset,
   PeriodKey,
   ThemeMode,
   VisibleRangeSummary,
@@ -11,10 +12,14 @@ import type {
 } from './types/flow';
 import { aggregateRecords } from './utils/aggregation';
 import { ALL_BASKET_OPTIONS, WATER_LEVEL_TARGETS } from './utils/waterLevel';
+import { buildDailyBriefingText } from './utils/briefing';
+import { useWatchlist } from './hooks/useWatchlist';
 import { KpiHeader } from './components/KpiHeader';
 import { LinkedFlowChart } from './components/LinkedFlowChart';
 import { EtfBreakdownList } from './components/EtfBreakdownList';
 import { WaterLevelView } from './components/WaterLevelView';
+import { BroadOverviewView } from './components/BroadOverviewView';
+import { MarketRankView } from './components/MarketRankView';
 
 const THEME_STORAGE_KEY = 'hs300_flow_theme';
 const BASKET_STORAGE_KEY = 'hs300_flow_active_basket';
@@ -41,13 +46,18 @@ function getInitialBasket(): BasketId {
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [activeTab, setActiveTab] = useState<AppViewTab>('flow');
+  const [activeTab, setActiveTab] = useState<AppViewTab>('overview');
   const [activeBasketId, setActiveBasketId] = useState<BasketId>(getInitialBasket);
   const [wlTarget, setWlTarget] = useState<WaterLevelTarget>(WATER_LEVEL_TARGETS[0]);
 
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const cacheRef = useRef<Partial<Record<BasketId, FlowDataset>>>({});
+  const [allDatasets, setAllDatasets] = useState<Partial<Record<BasketId, FlowDataset>>>({});
+  const [overviewLoadingCount, setOverviewLoadingCount] = useState<number>(0);
+
+  const [marketRank, setMarketRank] = useState<MarketRankDataset | null>(null);
+  const [marketRankLoading, setMarketRankLoading] = useState<boolean>(false);
 
   const [dataset, setDataset] = useState<FlowDataset | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -58,7 +68,10 @@ export const App: React.FC = () => {
   const [isPinned, setIsPinned] = useState<boolean>(false);
   const [visibleRange, setVisibleRange] = useState<VisibleRangeSummary | null>(null);
 
-  // 当前需要加载数据的篮子 ID（资金流向页跟随左上角切换，水位页跟随胶囊选中标的所属篮子）
+  const [copiedBriefing, setCopiedBriefing] = useState<boolean>(false);
+  const { watchlist, toggleWatch } = useWatchlist();
+
+  // 当前需要加载数据的篮子 ID
   const requiredBasketId: BasketId =
     activeTab === 'water-level' ? wlTarget.basketId : activeBasketId;
 
@@ -67,6 +80,26 @@ export const App: React.FC = () => {
       ALL_BASKET_OPTIONS.find((b) => b.id === requiredBasketId) ?? ALL_BASKET_OPTIONS[0],
     [requiredBasketId]
   );
+
+  const loadSingleBasket = useCallback(async (optId: BasketId): Promise<FlowDataset | null> => {
+    const cached = cacheRef.current[optId];
+    if (cached) return cached;
+    const opt = ALL_BASKET_OPTIONS.find((b) => b.id === optId);
+    if (!opt) return null;
+    try {
+      const resp = await fetch(opt.dataFile, { cache: 'no-cache' });
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as FlowDataset;
+      if (!json.records || !Array.isArray(json.records) || json.records.length === 0) {
+        return null;
+      }
+      cacheRef.current[optId] = json;
+      setAllDatasets((prev) => ({ ...prev, [optId]: json }));
+      return json;
+    } catch {
+      return null;
+    }
+  }, []);
 
   // 点击外部或按 ESC 关闭左上角切换下拉菜单
   useEffect(() => {
@@ -110,11 +143,59 @@ export const App: React.FC = () => {
     }
   }, [activeBasketId]);
 
+  // 加载全市场 1,100+ ETF 申赎榜单
   useEffect(() => {
-    document.title =
-      activeTab === 'water-level'
-        ? `${wlTarget.label}筹码水位 · 国家队ETF监控终端`
-        : `${activeBasket.label}国家队资金流向 · 每日追踪终端`;
+    if (marketRank || marketRankLoading) return;
+    let cancelled = false;
+    setMarketRankLoading(true);
+    fetch('./data/market_etf_rank.json', { cache: 'no-cache' })
+      .then((resp) => (resp.ok ? (resp.json() as Promise<MarketRankDataset>) : null))
+      .then((json) => {
+        if (!cancelled && json && Array.isArray(json.etfs)) {
+          setMarketRank(json);
+        }
+      })
+      .catch(() => {
+        // graceful fallback if market_etf_rank.json not yet generated
+      })
+      .finally(() => {
+        if (!cancelled) setMarketRankLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [marketRank, marketRankLoading]);
+
+  // 在总览页并发预加载全部 7 个宽基指数
+  useEffect(() => {
+    if (activeTab !== 'overview') return;
+    let cancelled = false;
+    const missing = ALL_BASKET_OPTIONS.filter((o) => !cacheRef.current[o.id]);
+    if (missing.length === 0) return;
+
+    setOverviewLoadingCount(missing.length);
+    Promise.all(
+      missing.map(async (o) => {
+        await loadSingleBasket(o.id);
+        if (!cancelled) {
+          setOverviewLoadingCount((c) => Math.max(0, c - 1));
+        }
+      })
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, loadSingleBasket]);
+
+  // 加载当前选中的单个宽基数据
+  useEffect(() => {
+    const titleMap: Record<AppViewTab, string> = {
+      overview: '国家队ETF资金流向总览 · 每日追踪终端',
+      flow: `${activeBasket.label}国家队资金流向 · 每日追踪终端`,
+      'water-level': `${wlTarget.label}筹码水位 · 国家队ETF监控终端`,
+      market: '全市场ETF每日申赎龙虎榜 · 资金追踪终端',
+    };
+    document.title = titleMap[activeTab];
 
     let cancelled = false;
     async function loadData() {
@@ -138,6 +219,7 @@ export const App: React.FC = () => {
           throw new Error('数据文件格式异常或暂无交易日记录');
         }
         cacheRef.current[requiredBasketId] = json;
+        setAllDatasets((prev) => ({ ...prev, [requiredBasketId]: json }));
         if (!cancelled) {
           setDataset(json);
         }
@@ -178,6 +260,9 @@ export const App: React.FC = () => {
       setWlTarget(matchingTarget);
     }
     setMenuOpen(false);
+    if (activeTab === 'overview' || activeTab === 'market') {
+      setActiveTab('flow');
+    }
   };
 
   const handleSelectWaterLevelTarget = (target: WaterLevelTarget) => {
@@ -203,6 +288,25 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleCopyBriefing = async () => {
+    const text = buildDailyBriefingText(
+      { ...cacheRef.current, ...allDatasets },
+      marketRank,
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedBriefing(true);
+    window.setTimeout(() => setCopiedBriefing(false), 2000);
+  };
+
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
@@ -211,6 +315,9 @@ export const App: React.FC = () => {
   const etfCodesText = dataset
     ? dataset.meta.etfs.map((e) => e.code).join('、')
     : '核心ETF';
+
+  const latestSubtitleDate =
+    dataset?.meta.latest_date || marketRank?.meta.latest_date || null;
 
   return (
     <main className="app-shell">
@@ -266,21 +373,26 @@ export const App: React.FC = () => {
             </div>
 
             <h1 className="brand-title">
-              {activeTab === 'water-level' ? '国家队筹码水位' : '国家队资金流向'}
+              {activeTab === 'water-level'
+                ? '国家队筹码水位'
+                : activeTab === 'market'
+                  ? '全市场ETF申赎'
+                  : '国家队资金流向'}
             </h1>
-            {dataset?.meta.is_sample_data && (
-              <span
-                className="sample-badge"
-                title="当前展示为仿真测试数据，运行 fetch_data.py 后自动切换为真实盘后数据"
-              >
-                仿真数据
-              </span>
-            )}
+            <span className="beta-badge" title="v2 测试版">
+              v2 Beta
+            </span>
           </div>
           <div className="brand-subtitle mono">
-            <span>{dataset ? `${dataset.meta.etfs.length}只核心ETF篮子` : '每日盘后追踪'}</span>
+            <span>
+              {activeTab === 'market' && marketRank
+                ? `两市 ${marketRank.meta.total_etfs} 只 ETF`
+                : dataset
+                  ? `${dataset.meta.etfs.length}只核心ETF篮子`
+                  : '每日盘后追踪'}
+            </span>
             <span className="subtitle-dot" />
-            <span>{dataset ? `更新至 ${dataset.meta.latest_date}` : '加载中...'}</span>
+            <span>{latestSubtitleDate ? `更新至 ${latestSubtitleDate}` : '加载中...'}</span>
           </div>
         </div>
 
@@ -299,8 +411,18 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {/* 顶部功能视图 Tab 栏：每日资金流向 / 国家队筹码水位 */}
-      <nav className="main-view-tabs" role="tablist" aria-label="功能视图切换">
+      {/* 顶部 4 功能视图 Tab 栏：总览 / 资金流向 / 筹码水位 / 全市场榜 */}
+      <nav className="main-view-tabs main-view-tabs--4" role="tablist" aria-label="功能视图切换">
+        <button
+          id="tab-view-overview"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+          className={`main-view-tab ${activeTab === 'overview' ? 'main-view-tab--active' : ''}`}
+          onClick={() => setActiveTab('overview')}
+        >
+          宽基总览
+        </button>
         <button
           id="tab-view-flow"
           type="button"
@@ -309,7 +431,7 @@ export const App: React.FC = () => {
           className={`main-view-tab ${activeTab === 'flow' ? 'main-view-tab--active' : ''}`}
           onClick={() => setActiveTab('flow')}
         >
-          每日资金流向
+          资金流向
         </button>
         <button
           id="tab-view-water-level"
@@ -319,11 +441,49 @@ export const App: React.FC = () => {
           className={`main-view-tab ${activeTab === 'water-level' ? 'main-view-tab--active' : ''}`}
           onClick={() => setActiveTab('water-level')}
         >
-          国家队筹码水位
+          筹码水位
+        </button>
+        <button
+          id="tab-view-market"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'market'}
+          className={`main-view-tab ${activeTab === 'market' ? 'main-view-tab--active' : ''}`}
+          onClick={() => setActiveTab('market')}
+        >
+          全市场榜
         </button>
       </nav>
 
-      {activeTab === 'water-level' ? (
+      {activeTab === 'overview' && (
+        <BroadOverviewView
+          datasets={allDatasets}
+          marketRank={marketRank}
+          loadingCount={overviewLoadingCount}
+          copiedBriefing={copiedBriefing}
+          onCopyBriefing={handleCopyBriefing}
+          onSelectBasketDetail={(id) => {
+            handleSelectBasket(id);
+            setActiveTab('flow');
+          }}
+          onSelectBasketWaterLevel={(id) => {
+            handleSelectBasket(id);
+            setActiveTab('water-level');
+          }}
+          onOpenMarketRank={() => setActiveTab('market')}
+        />
+      )}
+
+      {activeTab === 'market' && (
+        <MarketRankView
+          dataset={marketRank}
+          loading={marketRankLoading}
+          watchlist={watchlist}
+          onToggleWatch={toggleWatch}
+        />
+      )}
+
+      {activeTab === 'water-level' && (
         <WaterLevelView
           theme={theme}
           target={wlTarget}
@@ -332,7 +492,9 @@ export const App: React.FC = () => {
           error={error}
           onSelectTarget={handleSelectWaterLevelTarget}
         />
-      ) : (
+      )}
+
+      {activeTab === 'flow' && (
         <>
           {loading && (
             <div className="panel-card status-box" role="status">
@@ -369,7 +531,12 @@ export const App: React.FC = () => {
                 onVisibleRangeChange={setVisibleRange}
               />
 
-              <EtfBreakdownList bar={activeBar} period={period} />
+              <EtfBreakdownList
+                bar={activeBar}
+                period={period}
+                watchlist={watchlist}
+                onToggleWatch={toggleWatch}
+              />
 
               <footer className="panel-card methodology-card">
                 <div className="methodology-title">口径与异常保护说明</div>

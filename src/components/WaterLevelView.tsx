@@ -3,6 +3,7 @@ import * as echarts from 'echarts';
 import type {
   FlowDataset,
   PeriodKey,
+  QuickRangeKey,
   ThemeMode,
   WaterLevelMode,
   WaterLevelTarget,
@@ -13,6 +14,14 @@ import {
   aggregateWaterLevelSeries,
   extractWaterLevelData,
 } from '../utils/waterLevel';
+
+const WL_QUICK_RANGES: { key: QuickRangeKey; label: string }[] = [
+  { key: '1m', label: '近1月' },
+  { key: '3m', label: '近3月' },
+  { key: '1y', label: '近1年' },
+  { key: 'since_base', label: '23-10以来' },
+  { key: 'all', label: '全部' },
+];
 
 interface WaterLevelViewProps {
   theme: ThemeMode;
@@ -66,6 +75,9 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
 }) => {
   const [mode, setMode] = useState<WaterLevelMode>('absolute');
   const [period, setPeriod] = useState<PeriodKey>('day');
+  const [showIndexOverlay, setShowIndexOverlay] = useState<boolean>(true);
+  const [activeRange, setActiveRange] = useState<QuickRangeKey>('all');
+  const [zoomRange, setZoomRange] = useState<{ start: number; end: number }>({ start: 0, end: 100 });
   const chartElRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<echarts.ECharts | null>(null);
 
@@ -79,6 +91,39 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
     if (!extracted) return [];
     return aggregateWaterLevelSeries(extracted.series, period);
   }, [extracted, period]);
+
+  // 对齐每个日期对应的标的指数收盘价（用于叠加量价背离走势线）
+  const indexCloseData = useMemo<(number | null)[]>(() => {
+    if (!dataset || !displaySeries.length) return [];
+    const byDate = new Map<string, number>();
+    for (const rec of dataset.records) {
+      byDate.set(rec.date, rec.index.close);
+    }
+    return displaySeries.map((pt) => byDate.get(pt.date) ?? null);
+  }, [dataset, displaySeries]);
+
+  const handleQuickRange = (key: QuickRangeKey) => {
+    setActiveRange(key);
+    const n = displaySeries.length;
+    if (n <= 1 || key === 'all') {
+      setZoomRange({ start: 0, end: 100 });
+      return;
+    }
+    const lastDate = displaySeries[n - 1].date;
+    let cutoff = '';
+    if (key === 'since_base') {
+      cutoff = '2023-10-23';
+    } else {
+      const d = new Date(`${lastDate}T00:00:00`);
+      if (key === '1m') d.setMonth(d.getMonth() - 1);
+      else if (key === '3m') d.setMonth(d.getMonth() - 3);
+      else if (key === '1y') d.setFullYear(d.getFullYear() - 1);
+      cutoff = d.toISOString().slice(0, 10);
+    }
+    const idx = displaySeries.findIndex((pt) => pt.date >= cutoff);
+    const start = idx <= 0 ? 0 : (idx / (n - 1)) * 100;
+    setZoomRange({ start, end: 100 });
+  };
 
   useEffect(() => {
     const el = chartElRef.current;
@@ -160,7 +205,12 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
           const pt = displaySeries[idx];
           if (!pt) return '';
           const wlVal = mode === 'absolute' ? pt.water_level : pt.incremental_water_level;
-          return `${pt.date}&nbsp;&nbsp;份额 <b>${pt.standardized_shares.toFixed(2)}</b> 亿份&nbsp;&nbsp;水位 <b>${wlVal.toFixed(1)}%</b>`;
+          const idxClose = indexCloseData[idx];
+          const idxPart =
+            showIndexOverlay && idxClose != null
+              ? `&nbsp;&nbsp;指数 <b>${idxClose.toFixed(1)}</b>`
+              : '';
+          return `${pt.date}&nbsp;&nbsp;份额 <b>${pt.standardized_shares.toFixed(2)}</b> 亿份&nbsp;&nbsp;水位 <b>${wlVal.toFixed(1)}%</b>${idxPart}`;
         },
       },
       xAxis: {
@@ -220,12 +270,18 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
             formatter: (v: number) => `${Math.round(v)}%`,
           },
         },
+        {
+          type: 'value',
+          scale: true,
+          show: false,
+          splitLine: { show: false },
+        },
       ],
       dataZoom: [
         {
           type: 'inside',
-          start: 0,
-          end: 100,
+          start: zoomRange.start,
+          end: zoomRange.end,
           zoomOnMouseWheel: true,
           moveOnMouseMove: true,
           moveOnMouseWheel: false,
@@ -234,8 +290,8 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
           type: 'slider',
           bottom: 6,
           height: 20,
-          start: 0,
-          end: 100,
+          start: zoomRange.start,
+          end: zoomRange.end,
           borderColor: palette.sliderBorder,
           backgroundColor: palette.sliderBg,
           fillerColor: palette.sliderFill,
@@ -300,11 +356,25 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
           itemStyle: { opacity: 0 },
           silent: true,
         },
+        {
+          name: '标的指数',
+          type: 'line',
+          yAxisIndex: 2,
+          data: showIndexOverlay ? indexCloseData : [],
+          smooth: 0.15,
+          showSymbol: false,
+          lineStyle: {
+            width: 1.4,
+            color: theme === 'light' ? 'rgba(217, 119, 6, 0.78)' : 'rgba(245, 158, 11, 0.75)',
+            type: 'solid',
+          },
+          silent: true,
+        },
       ],
     };
 
     chart.setOption(option, true);
-  }, [displaySeries, extracted, mode, theme]);
+  }, [displaySeries, extracted, indexCloseData, mode, showIndexOverlay, theme, zoomRange]);
 
   const summary = extracted?.summary;
   const activeWaterLevel = summary
@@ -447,16 +517,41 @@ export const WaterLevelView: React.FC<WaterLevelViewProps> = ({
             ))}
           </div>
 
-          <span className="wl-stock-tag">
-            {period === 'day' ? '日度存量' : '周期末值 (LAST)'}
-          </span>
+          <div className="wl-toolbar-right">
+            <button
+              id="toggle-wl-index-overlay"
+              type="button"
+              className={`ma-toggle ${!showIndexOverlay ? 'ma-toggle--off' : ''}`}
+              onClick={() => setShowIndexOverlay((v) => !v)}
+            >
+              <span className="ma-dot" style={{ background: '#F59E0B' }} />
+              叠加指数
+            </button>
+            <span className="wl-stock-tag">
+              {period === 'day' ? '日度存量' : '期末(LAST)'}
+            </span>
+          </div>
+        </div>
+
+        <div className="quick-range-bar" role="group" aria-label="水位快捷时间区间">
+          {WL_QUICK_RANGES.map((r) => (
+            <button
+              key={r.key}
+              id={`wl-range-${r.key}`}
+              type="button"
+              className={`quick-range-btn ${activeRange === r.key ? 'quick-range-btn--active' : ''}`}
+              onClick={() => handleQuickRange(r.key)}
+            >
+              {r.label}
+            </button>
+          ))}
         </div>
 
         <div className="wl-chart-canvas" ref={chartElRef} id="water-level-chart" />
 
         <div className="chart-hint-bar">
-          <span>左轴: 标准化复权份额(亿份) · 右轴: 水位(0%~100%)</span>
-          <span>长按查看明细 · 拖动下方滑块缩放区间</span>
+          <span>左轴: 标准化份额(亿份) · 右轴: 水位% · 橙线: 指数</span>
+          <span>长按查看明细 · 快捷区间/滑块缩放</span>
         </div>
       </section>
 

@@ -1457,6 +1457,290 @@ def run_self_check(cfg: dict[str, Any], basket_id: str) -> None:
     assert abs(res["net_flow"]) < 0.01
 
 
+def classify_etf_category(code: str, name: str) -> str:
+    """按基金名称与代码将全市场 ETF 归类为宽基 / 行业主题 / 跨境 / 商品 / 债券货币。"""
+    n = name or ""
+    if any(k in n for k in ("国债", "政金", "城投", "可转债", "转债", "短融", "信用债", "公司债", "债券", "债ETF", "货币", "添益", "日利", "快线", "现金", "存单")):
+        return "bond_money"
+    if any(k in n for k in ("黄金", "白银", "豆粕", "能源化工", "有色期货", "商品", "金ETF")):
+        return "commodity"
+    if any(k in n for k in ("恒生", "港股", "H股", "中概", "纳斯达克", "纳指", "标普", "道琼斯", "日经", "德国", "法国", "沙特", "印度", "亚太", "东南亚", "美国", "日本", "香港", "海外", "跨境", "QDII", "华安日", "易方达港")):
+        return "cross_border"
+    if any(k in n for k in ("沪深300", "300ETF", "上证50", "50ETF", "中证500", "500ETF", "中证1000", "1000ETF", "中证A500", "A500", "中证A50", "中证A100", "中证2000", "2000ETF", "中证800", "科创50", "科创100", "科创200", "科创综指", "创业板", "深证100", "深100", "深证成指", "上证180", "180ETF", "上证指数", "上证综指", "MSCI", "双创", "科创创业", "北证50", "深证50")):
+        return "broad"
+    return "sector"
+
+
+def fetch_sina_etf_spot_quotes(codes_with_exchange: list[tuple[str, str]]) -> dict[str, dict[str, Any]]:
+    """
+    批量调用新浪行情接口（hq.sinajs.cn）拉取两市全部 ETF 最新收盘价、涨跌幅与简称。
+    每批 80 只，1200 只仅需约 15 次轻量 HTTP 请求（2 秒内完成）。
+    """
+    if requests is None or not codes_with_exchange:
+        return {}
+
+    quotes: dict[str, dict[str, Any]] = {}
+    batch_size = 80
+    headers = {"Referer": "https://finance.sina.com.cn/"}
+
+    def _fetch_batch(batch: list[tuple[str, str]]) -> dict[str, dict[str, Any]]:
+        symbols = [f"{'sh' if ex == 'SH' else 'sz'}{c}" for c, ex in batch]
+        url = f"https://hq.sinajs.cn/list={','.join(symbols)}"
+
+        def _req() -> str:
+            resp = get_session().get(url, headers=headers, timeout=12)
+            resp.raise_for_status()
+            resp.encoding = "gbk"
+            return resp.text
+
+        text = with_retry(_req, desc=f"新浪ETF批量行情({len(batch)}只)", retries=2, base_delay=0.6)
+        out: dict[str, dict[str, Any]] = {}
+        for line in text.splitlines():
+            m = re.match(r'^var\s+hq_str_(sh|sz)(\d{6})="(.*)";?$', line.strip())
+            if not m:
+                continue
+            code = m.group(2)
+            body = m.group(3)
+            if not body:
+                continue
+            parts = body.split(",")
+            if len(parts) < 4:
+                continue
+            name = parts[0].strip()
+            try:
+                prev_close = float(parts[2]) if parts[2] else 0.0
+                cur_price = float(parts[3]) if parts[3] else 0.0
+            except ValueError:
+                continue
+            close_p = cur_price if cur_price > 0 else prev_close
+            if close_p <= 0:
+                continue
+            pct = round(((close_p - prev_close) / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
+            out[code] = {"name": name, "close": round(close_p, 4), "pct_chg": pct}
+        return out
+
+    batches = [codes_with_exchange[i : i + batch_size] for i in range(0, len(codes_with_exchange), batch_size)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for res in pool.map(_fetch_batch, batches):
+            quotes.update(res)
+    return quotes
+
+
+def update_market_etf_rank(
+    cfg: dict[str, Any],
+    catalog_cache: list[dict[str, str]] | None,
+    dry_run: bool,
+) -> bool:
+    """
+    聚合沪深两市全市场全部 ETF（1,100+ 只）近 20 个交易日的真实逐日申赎与净流入榜单，
+    输出轻量静态文件 public/data/market_etf_rank.json。
+    """
+    today_bjt = datetime.now(BJT).date()
+    start_str = (today_bjt - timedelta(days=50)).isoformat()
+    end_str = today_bjt.isoformat()
+    trade_dates = get_trading_calendar(start_str, end_str)
+    if len(trade_dates) > 25:
+        trade_dates = trade_dates[-25:]
+    if len(trade_dates) < 2:
+        return False
+
+    # 预热深交所近 25 个交易日全市场份额缓存（仅 1 次请求）
+    prefetch_szse_daily_shares_range(trade_dates[0], trade_dates[-1])
+
+    # 预热上交所近 25 个交易日全市场份额缓存（复用 _SSE_DAILY_CACHE）
+    def _warm_sse(d: str) -> None:
+        try:
+            fetch_sse_etf_shares_by_date(d, {"510300"})
+        except Exception:  # noqa: BLE001
+            pass
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_warm_sse, trade_dates))
+
+    # 找出沪深两市都已披露完整数据的有效交易日
+    valid_days: list[str] = []
+    with _CACHE_LOCK:
+        sse_snap = {d: dict(v) for d, v in _SSE_DAILY_CACHE.items() if d in trade_dates and v}
+    with _SZSE_NET_LOCK:
+        szse_snap = {d: dict(v) for d, v in _SZSE_DAILY_CACHE.items() if d in trade_dates and v}
+
+    for d in trade_dates:
+        if sse_snap.get(d) and szse_snap.get(d):
+            valid_days.append(d)
+
+    if len(valid_days) < 2:
+        logger.warning("[market_rank] 沪深两市共同有效交易日不足 2 天，跳过全市场榜单生成。")
+        return False
+
+    latest_date = valid_days[-1]
+    name_map: dict[str, str] = {}
+    exchange_map: dict[str, str] = {}
+    for item in catalog_cache or []:
+        c = item.get("code", "")
+        if c:
+            name_map[c] = item.get("name", c)
+            exchange_map[c] = item.get("exchange", "SH" if c.startswith("5") else "SZ")
+
+    # 汇总最新交易日两市全部活跃 ETF 代码
+    latest_sse = sse_snap.get(latest_date, {})
+    latest_szse = szse_snap.get(latest_date, {})
+    all_codes: list[tuple[str, str]] = []
+    for c in sorted(latest_sse.keys()):
+        if len(c) == 6 and c.isdigit():
+            exchange_map[c] = "SH"
+            all_codes.append((c, "SH"))
+    for c in sorted(latest_szse.keys()):
+        if len(c) == 6 and c.isdigit() and c not in latest_sse:
+            exchange_map[c] = "SZ"
+            all_codes.append((c, "SZ"))
+
+    logger.info("[market_rank] 正在拉取全市场 %d 只 ETF 最新行情并计算每日申赎榜单（最新 %s）...", len(all_codes), latest_date)
+    quotes = fetch_sina_etf_spot_quotes(all_codes)
+
+    cat_labels = {
+        "broad": "宽基",
+        "sector": "行业主题",
+        "cross_border": "跨境",
+        "commodity": "商品",
+        "bond_money": "债券货币",
+    }
+    by_cat: dict[str, dict[str, Any]] = {
+        k: {"label": v, "count": 0, "flow_1d": 0.0, "flow_5d": 0.0, "flow_20d": 0.0, "aum": 0.0}
+        for k, v in cat_labels.items()
+    }
+
+    etf_rows: list[dict[str, Any]] = []
+    total_f1 = 0.0
+    total_f5 = 0.0
+    total_f20 = 0.0
+    inflow_cnt = 0
+    outflow_cnt = 0
+
+    for code, ex in all_codes:
+        q = quotes.get(code)
+        if not q or q["close"] <= 0:
+            continue
+        close_p = q["close"]
+        pct_chg = q["pct_chg"]
+        etf_name = name_map.get(code) or q.get("name") or code
+        cat = classify_etf_category(code, etf_name)
+
+        src = sse_snap if ex == "SH" else szse_snap
+        day_shares_list: list[float | None] = [src.get(d, {}).get(code) for d in valid_days]
+        cur_shares = day_shares_list[-1]
+        if not cur_shares or cur_shares <= 0:
+            continue
+
+        # 计算逐日净流入（含 ±40% 拆分/异常日保护）
+        daily_flows: list[float] = []
+        for idx in range(1, len(valid_days)):
+            prev_s = day_shares_list[idx - 1]
+            cur_s = day_shares_list[idx]
+            if prev_s is None or cur_s is None or prev_s <= 0:
+                daily_flows.append(0.0)
+                continue
+            ratio = (cur_s - prev_s) / prev_s
+            if abs(ratio) > 0.40:
+                daily_flows.append(0.0)
+            else:
+                flow_yi = ((cur_s - prev_s) * close_p) / 10000.0
+                daily_flows.append(round(flow_yi, 3))
+
+        f1 = round(daily_flows[-1], 2) if daily_flows else 0.0
+        f5 = round(sum(daily_flows[-5:]), 2) if daily_flows else 0.0
+        f20 = round(sum(daily_flows[-20:]), 2) if daily_flows else 0.0
+        aum = round((cur_shares * close_p) / 10000.0, 2)
+
+        # 计算连续净流入/流出天数
+        streak = 0
+        for fv in reversed(daily_flows):
+            if fv > 0.005:
+                if streak < 0:
+                    break
+                streak += 1
+            elif fv < -0.005:
+                if streak > 0:
+                    break
+                streak -= 1
+            else:
+                break
+
+        recent_10 = [round(v, 2) for v in daily_flows[-10:]]
+        etf_rows.append({
+            "c": code,
+            "n": etf_name,
+            "x": ex,
+            "cat": cat,
+            "p": round(close_p, 3),
+            "chg": pct_chg,
+            "sh": round(cur_shares, 1),
+            "aum": aum,
+            "f1": f1,
+            "f5": f5,
+            "f20": f20,
+            "st": streak,
+            "rf": recent_10,
+        })
+
+        total_f1 += f1
+        total_f5 += f5
+        total_f20 += f20
+        if f1 > 0.005:
+            inflow_cnt += 1
+        elif f1 < -0.005:
+            outflow_cnt += 1
+
+        bucket = by_cat[cat]
+        bucket["count"] += 1
+        bucket["flow_1d"] += f1
+        bucket["flow_5d"] += f5
+        bucket["flow_20d"] += f20
+        bucket["aum"] += aum
+
+    if not etf_rows:
+        logger.warning("[market_rank] 未能生成有效全市场 ETF 数据。")
+        return False
+
+    for b in by_cat.values():
+        b["flow_1d"] = round(b["flow_1d"], 2)
+        b["flow_5d"] = round(b["flow_5d"], 2)
+        b["flow_20d"] = round(b["flow_20d"], 2)
+        b["aum"] = round(b["aum"], 2)
+
+    etf_rows.sort(key=lambda r: r["f1"], reverse=True)
+    payload = {
+        "meta": {
+            "updated_at": datetime.now(BJT).isoformat(timespec="seconds"),
+            "latest_date": latest_date,
+            "total_etfs": len(etf_rows),
+            "dates": valid_days[-10:],
+        },
+        "summary": {
+            "total_flow_1d": round(total_f1, 2),
+            "total_flow_5d": round(total_f5, 2),
+            "total_flow_20d": round(total_f20, 2),
+            "inflow_count": inflow_cnt,
+            "outflow_count": outflow_cnt,
+            "by_category": by_cat,
+        },
+        "etfs": etf_rows,
+    }
+
+    out_path = ROOT / "public/data/market_etf_rank.json"
+    if not dry_run:
+        atomic_write_json(out_path, payload)
+    logger.info(
+        "[market_rank] 全市场 ETF 榜单生成完成！共 %d 只 ETF（最新 %s），当日合计 %+.2f 亿（流入 %d / 流出 %d）-> %s",
+        len(etf_rows),
+        latest_date,
+        total_f1,
+        inflow_cnt,
+        outflow_cnt,
+        out_path,
+    )
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="全市场宽基ETF资金流向与筹码水位自动抓取脚本")
     parser.add_argument("--mode", choices=["incremental", "full"], default="incremental")
@@ -1464,6 +1748,7 @@ def main() -> int:
     parser.add_argument("--start-date", type=str, default=None, help="full 模式下精确起始日期（YYYY-MM-DD，如 2012-01-01）")
     parser.add_argument("--basket", type=str, default=None)
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--market-rank-only", action="store_true", help="仅生成全市场 1,100+ 只 ETF 每日申赎榜单 JSON")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--reprocess-local", action="store_true", help="对本地已有 JSON 执行跨日折算清洗并重算水位")
@@ -1519,6 +1804,10 @@ def main() -> int:
             logger.warning("深交所官网目录拉取失败：%s", exc)
         logger.info("已获取沪深两市官网 ETF 目录共 %d 只。", len(catalog_cache))
 
+    if args.market_rank_only:
+        ok = update_market_etf_rank(cfg, catalog_cache, dry_run=args.dry_run)
+        return 0 if ok else 1
+
     any_failed = False
     for bid in target_ids:
         try:
@@ -1534,6 +1823,13 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             any_failed = True
             logger.error("更新篮子 [%s] 失败：%s", bid, exc)
+
+    # 当更新全部篮子时，顺带生成全市场 1,100+ 只 ETF 每日申赎榜单（复用已抓取的沪深全市场缓存）
+    if not args.basket:
+        try:
+            update_market_etf_rank(cfg, catalog_cache, dry_run=args.dry_run)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("生成全市场 ETF 榜单失败（不影响 7 大宽基更新）：%s", exc)
 
     return 1 if any_failed else 0
 
