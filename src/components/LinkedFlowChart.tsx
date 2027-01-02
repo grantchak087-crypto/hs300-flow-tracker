@@ -121,7 +121,9 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
   const chartRef = useRef<echarts.ECharts | null>(null);
   const zoomRangeRef = useRef<{ start: number; end: number }>({ start: 0, end: 100 });
   const barsRef = useRef<AggregatedBar[]>(bars);
-  barsRef.current = bars;
+  useEffect(() => {
+    barsRef.current = bars;
+  }, [bars]);
 
   const [maVisible, setMaVisible] = useState<MaVisibility>({
     ma30: true,
@@ -130,7 +132,17 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
   });
   const [showCumLine, setShowCumLine] = useState<boolean>(true);
   const [showSignals, setShowSignals] = useState<boolean>(true);
-  const [activeRange, setActiveRange] = useState<QuickRangeKey | null>('3m');
+  const [rangeState, setRangeState] = useState<{
+    period: PeriodKey;
+    barsLen: number;
+    range: QuickRangeKey | null;
+  }>({ period: 'day', barsLen: 0, range: '3m' });
+  const activeRange: QuickRangeKey | null =
+    rangeState.period === period && rangeState.barsLen === bars.length
+      ? rangeState.range
+      : period === 'day'
+        ? '3m'
+        : null;
 
   const ma30 = useMemo(() => calculateMA(bars, 30), [bars]);
   const ma60 = useMemo(() => calculateMA(bars, 60), [bars]);
@@ -155,7 +167,7 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
   const handleQuickRange = (key: QuickRangeKey) => {
     const next = computeQuickZoom(bars, key);
     zoomRangeRef.current = next;
-    setActiveRange(key);
+    setRangeState({ period, barsLen: bars.length, range: key });
     emitVisibleRange(next.start, next.end, bars);
     if (chartRef.current) {
       chartRef.current.dispatchAction({
@@ -170,7 +182,6 @@ export const LinkedFlowChart: React.FC<LinkedFlowChartProps> = ({
   useEffect(() => {
     const def = getDefaultZoomRange(bars.length, period);
     zoomRangeRef.current = def;
-    setActiveRange(period === 'day' ? '3m' : null);
     emitVisibleRange(def.start, def.end, bars);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period, bars]);

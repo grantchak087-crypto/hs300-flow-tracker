@@ -592,6 +592,8 @@ body {
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .section-total-pill--up {
@@ -1223,6 +1225,29 @@ body {
   color: #38bdf8;
 }
 
+.overview-date-notice {
+  margin-bottom: 9px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+.overview-date-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+  vertical-align: middle;
+}
+
 .overview-sub-metrics {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -1234,16 +1259,23 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  gap: 4px;
+  font-size: 11px;
   background: var(--bg-subtle);
-  padding: 6px 9px;
+  padding: 6px 8px;
   border-radius: 7px;
+  min-width: 0;
 }
 .overview-sub-label {
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .overview-sub-val {
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .overview-matrix-card,

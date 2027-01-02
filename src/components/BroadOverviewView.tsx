@@ -26,6 +26,23 @@ export const BroadOverviewView: React.FC<BroadOverviewViewProps> = ({
   onSelectBasketWaterLevel,
   onOpenMarketRank,
 }) => {
+  const dateBounds = useMemo(() => {
+    let minDate = '';
+    let maxDate = '';
+    for (const opt of ALL_BASKET_OPTIONS) {
+      const ds = datasets[opt.id];
+      if (!ds || ds.records.length === 0) continue;
+      const d = ds.records[ds.records.length - 1].date;
+      if (!minDate || d < minDate) minDate = d;
+      if (!maxDate || d > maxDate) maxDate = d;
+    }
+    return {
+      commonDate: minDate,
+      maxDate,
+      hasMismatch: Boolean(minDate && maxDate && minDate !== maxDate),
+    };
+  }, [datasets]);
+
   const rows = useMemo(() => {
     return ALL_BASKET_OPTIONS.map((opt) => {
       const ds = datasets[opt.id];
@@ -36,22 +53,37 @@ export const BroadOverviewView: React.FC<BroadOverviewViewProps> = ({
       const flow1d = latest.total_net_flow;
       const flow5d = ds.records.slice(-5).reduce((s, r) => s + r.total_net_flow, 0);
       const flow20d = ds.records.slice(-20).reduce((s, r) => s + r.total_net_flow, 0);
+
+      // 当沪深两市存在披露时间差时，合计口径严格按全部篮子共同最新日期对齐，避免混加不同交易日
+      const alignedRecords =
+        dateBounds.hasMismatch && dateBounds.commonDate
+          ? ds.records.filter((r) => r.date <= dateBounds.commonDate)
+          : ds.records;
+      const alignedLatest = alignedRecords[alignedRecords.length - 1] ?? latest;
+      const alignedFlow1d = alignedLatest.total_net_flow;
+      const alignedFlow5d = alignedRecords.slice(-5).reduce((s, r) => s + r.total_net_flow, 0);
+      const alignedFlow20d = alignedRecords.slice(-20).reduce((s, r) => s + r.total_net_flow, 0);
+
       const wl = ds.summary?.current_water_level ?? 0;
       const signal = computeFlowSignal(ds.records);
       return {
         opt,
         loaded: true as const,
         latestDate: latest.date,
+        isAhead: dateBounds.hasMismatch && latest.date > dateBounds.commonDate,
         close: latest.index.close,
         pctChg: latest.index.pct_chg,
         flow1d,
         flow5d,
         flow20d,
+        alignedFlow1d,
+        alignedFlow5d,
+        alignedFlow20d,
         waterLevel: wl,
         signal,
       };
     });
-  }, [datasets]);
+  }, [datasets, dateBounds]);
 
   const totals = useMemo(() => {
     let f1 = 0;
@@ -61,21 +93,19 @@ export const BroadOverviewView: React.FC<BroadOverviewViewProps> = ({
     let small1d = 0; // zz500 + zz1000 + kc50 + cyb
     let posCount = 0;
     let negCount = 0;
-    let latestDate = '';
 
     for (const r of rows) {
       if (!r.loaded) continue;
-      f1 += r.flow1d;
-      f5 += r.flow5d;
-      f20 += r.flow20d;
-      if (!latestDate || r.latestDate > latestDate) latestDate = r.latestDate;
-      if (r.flow1d > 0.05) posCount += 1;
-      else if (r.flow1d < -0.05) negCount += 1;
+      f1 += r.alignedFlow1d;
+      f5 += r.alignedFlow5d;
+      f20 += r.alignedFlow20d;
+      if (r.alignedFlow1d > 0.05) posCount += 1;
+      else if (r.alignedFlow1d < -0.05) negCount += 1;
 
       if (r.opt.id === 'hs300' || r.opt.id === 'sz50' || r.opt.id === 'a500') {
-        large1d += r.flow1d;
+        large1d += r.alignedFlow1d;
       } else {
-        small1d += r.flow1d;
+        small1d += r.alignedFlow1d;
       }
     }
 
@@ -95,8 +125,17 @@ export const BroadOverviewView: React.FC<BroadOverviewViewProps> = ({
       styleTone = small1d > 0 ? 'up' : 'flat';
     }
 
-    return { f1, f5, f20, large1d, small1d, styleTag, styleTone, latestDate };
-  }, [rows]);
+    return {
+      f1,
+      f5,
+      f20,
+      large1d,
+      small1d,
+      styleTag,
+      styleTone,
+      latestDate: dateBounds.commonDate,
+    };
+  }, [rows, dateBounds.commonDate]);
 
   const topIn = useMemo(
     () => (marketRank ? [...marketRank.etfs].sort((a, b) => b.f1 - a.f1).slice(0, 3) : []),
@@ -138,6 +177,13 @@ export const BroadOverviewView: React.FC<BroadOverviewViewProps> = ({
             <span>{copiedBriefing ? '已复制' : '复盘简报'}</span>
           </button>
         </div>
+
+        {dateBounds.hasMismatch && (
+          <div className="overview-date-notice" role="status">
+            沪深披露时间差：部分篮子已先更新至 <span className="mono">{dateBounds.maxDate}</span>，上方合计口径已自动对齐全部篮子共同日{' '}
+            <span className="mono">{dateBounds.commonDate}</span>。
+          </div>
+        )}
 
         <div className="overview-sub-metrics">
           <div className="overview-sub-item">
@@ -204,7 +250,12 @@ export const BroadOverviewView: React.FC<BroadOverviewViewProps> = ({
                   className="overview-row-name-btn"
                   onClick={() => onSelectBasketDetail(r.opt.id)}
                 >
-                  <span className="overview-idx-name">{r.opt.label}</span>
+                  <span className="overview-idx-name">
+                    {r.opt.label}
+                    {r.isAhead && (
+                      <span className="overview-date-badge mono">{r.latestDate.slice(5)}</span>
+                    )}
+                  </span>
                   <span className={`overview-idx-pct mono ${getFlowColorClass(r.pctChg)}`}>
                     {formatPct(r.pctChg)}
                   </span>

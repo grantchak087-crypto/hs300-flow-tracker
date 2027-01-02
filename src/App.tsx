@@ -57,15 +57,18 @@ export const App: React.FC = () => {
   const [overviewLoadingCount, setOverviewLoadingCount] = useState<number>(0);
 
   const [marketRank, setMarketRank] = useState<MarketRankDataset | null>(null);
-  const [marketRankLoading, setMarketRankLoading] = useState<boolean>(false);
+  const [marketRankLoading, setMarketRankLoading] = useState<boolean>(true);
 
   const [dataset, setDataset] = useState<FlowDataset | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   const [period, setPeriod] = useState<PeriodKey>('day');
-  const [selectedIndex, setSelectedIndex] = useState<number>(0);
-  const [isPinned, setIsPinned] = useState<boolean>(false);
+  const [selection, setSelection] = useState<{
+    bars: ReturnType<typeof aggregateRecords>;
+    index: number;
+    pinned: boolean;
+  } | null>(null);
   const [visibleRange, setVisibleRange] = useState<VisibleRangeSummary | null>(null);
 
   const [copiedBriefing, setCopiedBriefing] = useState<boolean>(false);
@@ -146,7 +149,6 @@ export const App: React.FC = () => {
   // 加载全市场 1,100+ ETF 申赎榜单（组件挂载时加载一次）
   useEffect(() => {
     let cancelled = false;
-    setMarketRankLoading(true);
     fetch('./data/market_etf_rank.json', { cache: 'no-cache' })
       .then((resp) => (resp.ok ? (resp.json() as Promise<MarketRankDataset>) : null))
       .then((json) => {
@@ -243,12 +245,11 @@ export const App: React.FC = () => {
     return aggregateRecords(dataset.records, period);
   }, [dataset, period]);
 
-  useEffect(() => {
-    if (bars.length > 0) {
-      setSelectedIndex(bars.length - 1);
-      setIsPinned(false);
-    }
-  }, [bars]);
+  const activeSelection = selection && selection.bars === bars ? selection : null;
+  const selectedIndex = activeSelection
+    ? activeSelection.index
+    : Math.max(0, bars.length - 1);
+  const isPinned = activeSelection ? activeSelection.pinned : false;
 
   const handleSelectBasket = (id: BasketId) => {
     setActiveBasketId(id);
@@ -273,18 +274,14 @@ export const App: React.FC = () => {
 
   const handleSelectIndex = (idx: number, pinned = false) => {
     if (pinned) {
-      setIsPinned(true);
-      setSelectedIndex(idx);
+      setSelection({ bars, index: idx, pinned: true });
     } else if (!isPinned) {
-      setSelectedIndex(idx);
+      setSelection({ bars, index: idx, pinned: false });
     }
   };
 
   const handleResetPin = () => {
-    setIsPinned(false);
-    if (bars.length > 0) {
-      setSelectedIndex(bars.length - 1);
-    }
+    setSelection({ bars, index: Math.max(0, bars.length - 1), pinned: false });
   };
 
   const handleCopyBriefing = async () => {

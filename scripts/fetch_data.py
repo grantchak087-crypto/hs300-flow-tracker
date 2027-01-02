@@ -1027,12 +1027,34 @@ def validate_dataset(payload: dict[str, Any]) -> None:
         raise ValueError("summary 元数据缺失或 max_shares 非法")
 
 
-def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+def _strip_updated_at(payload: dict[str, Any]) -> dict[str, Any]:
+    """返回去除 meta.updated_at 后的浅拷贝，用于语义比较避免无新数据时重复提交。"""
+    cloned = dict(payload)
+    meta = cloned.get("meta")
+    if isinstance(meta, dict) and "updated_at" in meta:
+        meta_copy = dict(meta)
+        meta_copy.pop("updated_at", None)
+        cloned["meta"] = meta_copy
+    return cloned
+
+
+def atomic_write_json(path: Path, payload: dict[str, Any]) -> bool:
+    """原子写入 JSON；若文件内容除 meta.updated_at 外完全一致，则跳过写入返回 False。"""
+    if path.exists():
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                existing = json.load(f)
+            if _strip_updated_at(existing) == _strip_updated_at(payload):
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".json.tmp")
     with tmp_path.open("w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp_path, path)
+    return True
 
 
 def update_basket(
@@ -1431,8 +1453,11 @@ def update_basket(
     if dry_run:
         return True
 
-    atomic_write_json(output_path, payload)
-    logger.info("[%s] 已写入静态数据文件 -> %s", basket_id, output_path)
+    written = atomic_write_json(output_path, payload)
+    if written:
+        logger.info("[%s] 已写入静态数据文件 -> %s", basket_id, output_path)
+    else:
+        logger.info("[%s] 数据与现有文件一致，跳过写入 -> %s", basket_id, output_path)
     return True
 
 
@@ -1630,6 +1655,64 @@ def update_market_etf_rank(
     inflow_cnt = 0
     outflow_cnt = 0
 
+    # 预筛出近 20 日出现过单日份额变动 > 40% 的极少数候选 ETF，按需拉取历史收盘价以精确区分“真拆股/合并”与“真实大额申购”
+    split_candidates: list[tuple[str, str]] = []
+    for code, ex in all_codes:
+        if code not in quotes or quotes[code]["close"] <= 0:
+            continue
+        src = sse_snap if ex == "SH" else szse_snap
+        day_sh = [src.get(d, {}).get(code) for d in valid_days]
+        for idx in range(1, len(valid_days)):
+            ps, cs = day_sh[idx - 1], day_sh[idx]
+            if ps and cs and ps > 0 and abs((cs - ps) / ps) > 0.40:
+                split_candidates.append((code, ex))
+                break
+
+    candidate_ohlcv: dict[str, dict[str, dict[str, float]]] = {}
+    if split_candidates:
+        logger.info("[market_rank] 检测到 %d 只 ETF 近 20 日存在单日份额变动 >40%%，按需核验历史收盘价以区分拆股与真实大额申赎...", len(split_candidates))
+
+        def _load_cand_hist(item: tuple[str, str]) -> tuple[str, dict[str, dict[str, float]]]:
+            c, ex = item
+            secid = f"{'1' if ex == 'SH' else '0'}.{c}"
+            try:
+                return c, fetch_etf_ohlcv(c, secid, valid_days[0], valid_days[-1])
+            except Exception:  # noqa: BLE001
+                return c, {}
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for c, hist in pool.map(_load_cand_hist, split_candidates):
+                if hist:
+                    candidate_ohlcv[c] = hist
+
+    def _is_true_split_day(code: str, idx: int, share_ratio: float) -> bool:
+        """
+        只有当份额变动 >40% 且（当日或次日）收盘价反向变动 >20% 时才判定为基金拆分/合并；
+        若价格未发生反向剧变，则属于真实机构大额申赎，不予清零。
+        """
+        hist = candidate_ohlcv.get(code)
+        if hist:
+            d_prev = valid_days[idx - 1]
+            d_cur = valid_days[idx]
+            c_prev = (hist.get(d_prev) or {}).get("close")
+            c_cur = (hist.get(d_cur) or {}).get("close")
+            if c_prev and c_cur and c_prev > 0:
+                p_ratio = (c_cur - c_prev) / c_prev
+                if share_ratio * p_ratio < 0 and abs(p_ratio) > 0.20:
+                    return True
+            # 兼容跨日拆股（T 日份额变、T+1 日价格变）
+            if idx + 1 < len(valid_days):
+                d_next = valid_days[idx + 1]
+                c_next = (hist.get(d_next) or {}).get("close")
+                if c_cur and c_next and c_cur > 0:
+                    p_ratio_next = (c_next - c_cur) / c_cur
+                    if share_ratio * p_ratio_next < 0 and abs(p_ratio_next) > 0.20:
+                        return True
+            return False
+        # 若历史日线拉取失败，仅对接近整数倍折算的极端情形（如 1拆2/2合1）兜底过滤
+        mult = 1.0 + share_ratio
+        return any(abs(mult - k) < 0.06 for k in (0.2, 0.25, 0.333, 0.5, 2.0, 3.0, 4.0, 5.0))
+
     for code, ex in all_codes:
         q = quotes.get(code)
         if not q or q["close"] <= 0:
@@ -1645,7 +1728,8 @@ def update_market_etf_rank(
         if not cur_shares or cur_shares <= 0:
             continue
 
-        # 计算逐日净流入（含 ±40% 拆分/异常日保护）
+        # 计算逐日净流入（精准区分拆股/合并与真实大额申购）
+        hist_map = candidate_ohlcv.get(code)
         daily_flows: list[float] = []
         for idx in range(1, len(valid_days)):
             prev_s = day_shares_list[idx - 1]
@@ -1654,10 +1738,12 @@ def update_market_etf_rank(
                 daily_flows.append(0.0)
                 continue
             ratio = (cur_s - prev_s) / prev_s
-            if abs(ratio) > 0.40:
+            if abs(ratio) > 0.40 and _is_true_split_day(code, idx, ratio):
                 daily_flows.append(0.0)
             else:
-                flow_yi = ((cur_s - prev_s) * close_p) / 10000.0
+                day_p = (hist_map.get(valid_days[idx]) or {}).get("close") if hist_map else None
+                use_p = day_p if (day_p and day_p > 0) else close_p
+                flow_yi = ((cur_s - prev_s) * use_p) / 10000.0
                 daily_flows.append(round(flow_yi, 3))
 
         f1 = round(daily_flows[-1], 2) if daily_flows else 0.0
@@ -1741,10 +1827,12 @@ def update_market_etf_rank(
     }
 
     out_path = ROOT / "public/data/market_etf_rank.json"
+    written = True
     if not dry_run:
-        atomic_write_json(out_path, payload)
+        written = atomic_write_json(out_path, payload)
     logger.info(
-        "[market_rank] 全市场 ETF 榜单生成完成！共 %d 只 ETF（最新 %s），当日合计 %+.2f 亿（流入 %d / 流出 %d）-> %s",
+        "[market_rank] 全市场 ETF 榜单%s！共 %d 只 ETF（最新 %s），当日合计 %+.2f 亿（流入 %d / 流出 %d）-> %s",
+        "生成完成" if written else "数据无变化，跳过写入",
         len(etf_rows),
         latest_date,
         total_f1,
